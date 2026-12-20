@@ -1,0 +1,233 @@
+<?php
+/**
+ * WP-CLI: wp git-pilot <list|add|deploy|commits|pin|unpin|check|backups|restore|export|import>
+ *
+ * @package Git_Pilot
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+class Git_Pilot_CLI {
+
+	private function find( $key ) {
+		foreach ( Git_Pilot_Store::all() as $p ) {
+			if ( $p['id'] === $key || $p['slug'] === $key ) {
+				return $p;
+			}
+		}
+		WP_CLI::error( "No package with id or folder '$key'." );
+	}
+
+	/**
+	 * List linked packages.
+	 *
+	 * [--format=<format>]
+	 * : table, json, csv, yaml. Default table.
+	 *
+	 * @subcommand list
+	 */
+	public function list_( $args, $assoc ) {
+		$rows = array();
+		foreach ( Git_Pilot_Store::all() as $p ) {
+			$rows[] = array(
+				'id'       => $p['id'],
+				'type'     => $p['type'],
+				'slug'     => $p['slug'],
+				'repo'     => $p['provider'] . ':' . $p['repo'],
+				'tracks'   => 'tag' === $p['track'] ? 'newest tag' : Git_Pilot_Store::branch_for( $p ),
+				'deployed' => substr( $p['deployed_sha'], 0, 7 ),
+				'mode'     => $p['mode'] . ( $p['pinned'] ? ' (pinned)' : '' ),
+				'pending'  => substr( $p['pending_sha'], 0, 7 ),
+			);
+		}
+		WP_CLI\Utils\format_items( isset( $assoc['format'] ) ? $assoc['format'] : 'table', $rows, array( 'id', 'type', 'slug', 'repo', 'tracks', 'deployed', 'mode', 'pending' ) );
+	}
+
+	/**
+	 * Link a repository.
+	 *
+	 * <url>
+	 * : Repository URL, e.g. https://github.com/owner/plugin
+	 *
+	 * [--type=<type>]
+	 * : plugin or theme. Default plugin.
+	 *
+	 * [--slug=<folder>]
+	 * : Folder name. Default: repository name.
+	 *
+	 * [--branch=<branch>]
+	 * : Branch to track. Default main.
+	 *
+	 * [--subdir=<path>]
+	 * : Folder inside the repository.
+	 *
+	 * [--token=<token>]
+	 * : Access token for a private repository.
+	 *
+	 * [--mode=<mode>]
+	 * : auto, approve or off. Default auto.
+	 *
+	 * [--tags]
+	 * : Deploy the newest tag instead of a branch.
+	 *
+	 * [--deploy]
+	 * : Deploy right away.
+	 */
+	public function add( $args, $assoc ) {
+		$in = array(
+			'repo_url' => $args[0],
+			'type'     => isset( $assoc['type'] ) ? $assoc['type'] : 'plugin',
+			'slug'     => isset( $assoc['slug'] ) ? $assoc['slug'] : '',
+			'branch'   => isset( $assoc['branch'] ) ? $assoc['branch'] : 'main',
+			'subdir'   => isset( $assoc['subdir'] ) ? $assoc['subdir'] : '',
+			'mode'     => isset( $assoc['mode'] ) ? $assoc['mode'] : 'auto',
+			'track'    => isset( $assoc['tags'] ) ? 'tag' : 'branch',
+			'poll'     => 1,
+		);
+		$pkg = Git_Pilot_Admin::sanitize_package( $in );
+		if ( ! empty( $assoc['token'] ) ) {
+			$pkg['token'] = Git_Pilot_Crypto::encrypt( $assoc['token'] );
+		}
+		$pkg = Git_Pilot_Store::save( $pkg );
+		WP_CLI::success( sprintf( 'Linked %s as %s (id %s).', $pkg['repo'], $pkg['slug'], $pkg['id'] ) );
+		WP_CLI::log( 'Webhook URL: ' . Git_Pilot_Webhook::url( $pkg ) );
+		WP_CLI::log( 'Secret:      ' . $pkg['secret'] );
+		if ( isset( $assoc['deploy'] ) ) {
+			$this->deploy( array( $pkg['id'] ), array() );
+		}
+	}
+
+	/**
+	 * Deploy the tracked branch/tag, or a given commit, tag or branch.
+	 *
+	 * <package>
+	 * : Package id or folder name.
+	 *
+	 * [--ref=<ref>]
+	 * : Commit SHA, tag or branch.
+	 *
+	 * [--pin]
+	 * : Keep this version until unpinned.
+	 */
+	public function deploy( $args, $assoc ) {
+		$p   = $this->find( $args[0] );
+		$res = Git_Pilot_Deployer::deploy( $p['id'], isset( $assoc['ref'] ) ? $assoc['ref'] : null, 'cli' );
+		if ( is_wp_error( $res ) ) {
+			WP_CLI::error( $res->get_error_message() );
+		}
+		Git_Pilot_Store::patch( $p['id'], array( 'pinned' => isset( $assoc['pin'] ) ? $res['sha'] : '' ) );
+		WP_CLI::success( sprintf( 'Deployed %s %s (%s)%s', substr( $res['sha'], 0, 7 ), $res['message'], $res['ref'], isset( $assoc['pin'] ) ? ' — pinned' : '' ) );
+	}
+
+	/**
+	 * Show recent commits.
+	 *
+	 * <package>
+	 * : Package id or folder name.
+	 *
+	 * [--branch=<branch>]
+	 * : Branch. Default: the tracked branch.
+	 *
+	 * [--limit=<n>]
+	 * : How many. Default 15.
+	 */
+	public function commits( $args, $assoc ) {
+		$p    = $this->find( $args[0] );
+		$list = Git_Pilot_Provider::for_package( $p, true )->commits( isset( $assoc['branch'] ) ? $assoc['branch'] : Git_Pilot_Store::branch_for( $p ), isset( $assoc['limit'] ) ? (int) $assoc['limit'] : 15 );
+		if ( is_wp_error( $list ) ) {
+			WP_CLI::error( $list->get_error_message() );
+		}
+		foreach ( $list as &$c ) {
+			$c['running'] = $c['sha'] === $p['deployed_sha'] ? '*' : '';
+		}
+		WP_CLI\Utils\format_items( 'table', $list, array( 'running', 'short', 'message', 'author', 'date' ) );
+	}
+
+	/**
+	 * Pin a package to the commit it runs now.
+	 *
+	 * <package>
+	 * : Package id or folder name.
+	 */
+	public function pin( $args ) {
+		$p = $this->find( $args[0] );
+		Git_Pilot_Store::patch( $p['id'], array( 'pinned' => $p['deployed_sha'] ) );
+		WP_CLI::success( 'Pinned.' );
+	}
+
+	/**
+	 * Unpin a package.
+	 *
+	 * <package>
+	 * : Package id or folder name.
+	 */
+	public function unpin( $args ) {
+		$p = $this->find( $args[0] );
+		Git_Pilot_Store::patch( $p['id'], array( 'pinned' => '' ) );
+		WP_CLI::success( 'Unpinned.' );
+	}
+
+	/**
+	 * Check all packages for new commits (and deploy them where auto-pull is on).
+	 */
+	public function check() {
+		foreach ( Git_Pilot_Store::all() as $p ) {
+			$res = Git_Pilot_Poller::check( $p, 'cli-check' );
+			if ( is_wp_error( $res ) ) {
+				WP_CLI::warning( $p['slug'] . ': ' . $res->get_error_message() );
+			} else {
+				WP_CLI::log( $p['slug'] . ': ' . ( null === $res ? 'up to date' : 'new commit ' . $res['short'] . ' ' . $res['message'] ) );
+			}
+		}
+	}
+
+	/**
+	 * List local backups.
+	 *
+	 * <package>
+	 * : Package id or folder name.
+	 */
+	public function backups( $args ) {
+		$p = $this->find( $args[0] );
+		WP_CLI\Utils\format_items( 'table', Git_Pilot_Deployer::backups( $p ), array( 'name', 'sha' ) );
+	}
+
+	/**
+	 * Restore a local backup.
+	 *
+	 * <package>
+	 * : Package id or folder name.
+	 *
+	 * <backup>
+	 * : Backup name from `wp git-pilot backups`.
+	 */
+	public function restore( $args ) {
+		$p   = $this->find( $args[0] );
+		$res = Git_Pilot_Deployer::restore_backup( $p['id'], $args[1] );
+		if ( is_wp_error( $res ) ) {
+			WP_CLI::error( $res->get_error_message() );
+		}
+		WP_CLI::success( 'Restored.' );
+	}
+
+	/**
+	 * Print the package list as JSON (no tokens).
+	 */
+	public function export() {
+		WP_CLI::line( wp_json_encode( array( 'git_pilot' => 1, 'packages' => Git_Pilot_Store::export() ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+	}
+
+	/**
+	 * Import a package list exported from another site.
+	 *
+	 * <file>
+	 * : JSON file.
+	 */
+	public function import( $args ) {
+		$data = json_decode( (string) file_get_contents( $args[0] ), true ); // phpcs:ignore
+		if ( ! isset( $data['packages'] ) ) {
+			WP_CLI::error( 'Not a Git Pilot export.' );
+		}
+		WP_CLI::success( sprintf( 'Imported %d package(s).', Git_Pilot_Store::import( $data['packages'] ) ) );
+	}
+}

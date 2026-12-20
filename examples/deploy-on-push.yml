@@ -1,0 +1,19 @@
+# Copy to .github/workflows/deploy.yml in the plugin/theme repository.
+# Repository secrets: GIT_PILOT_URL (webhook URL from the package's Edit screen) and GIT_PILOT_SECRET.
+name: Deploy to WordPress
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Add your tests / lint here; the site only pulls if they pass.
+      - name: Tell Git Pilot to pull this commit
+        run: |
+          curl -fsS -X POST \
+            -H "Content-Type: application/json" \
+            -H "X-Git-Pilot-Secret: ${{ secrets.GIT_PILOT_SECRET }}" \
+            -d "{\"ref\":\"${GITHUB_REF}\",\"after\":\"${GITHUB_SHA}\"}" \
+            "${{ secrets.GIT_PILOT_URL }}"

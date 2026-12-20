@@ -1,0 +1,703 @@
+<?php
+/**
+ * Admin screens: package list, add/edit, versions (choose any commit/tag/branch, pin, rollback),
+ * settings (environment, polling, notifications, GitHub code sign-in, account tokens), log.
+ *
+ * @package Git_Pilot
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+class Git_Pilot_Admin {
+
+	const PAGE = 'git-pilot';
+
+	public static function init() {
+		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss' );
+		foreach ( $actions as $a ) {
+			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
+		}
+		add_action( 'wp_ajax_git_pilot_device_start', array( __CLASS__, 'ajax_device_start' ) );
+		add_action( 'wp_ajax_git_pilot_device_poll', array( __CLASS__, 'ajax_device_poll' ) );
+	}
+
+	public static function cap() {
+		return is_multisite() ? 'manage_network_plugins' : 'install_plugins';
+	}
+
+	public static function menu() {
+		add_menu_page( 'Git Pilot', 'Git Pilot', self::cap(), self::PAGE, array( __CLASS__, 'render' ), 'dashicons-cloud-upload', 65 );
+	}
+
+	public static function url( array $args = array() ) {
+		$base = is_multisite() ? network_admin_url( 'admin.php' ) : admin_url( 'admin.php' );
+		return add_query_arg( array_merge( array( 'page' => self::PAGE ), $args ), $base );
+	}
+
+	private static function action_url( $action, array $args = array() ) {
+		return wp_nonce_url( add_query_arg( array_merge( array( 'action' => 'git_pilot_' . $action ), $args ), admin_url( 'admin-post.php' ) ), 'git_pilot_' . $action );
+	}
+
+	private static function guard( $action ) {
+		if ( ! current_user_can( self::cap() ) ) {
+			wp_die( esc_html__( 'You are not allowed to do this.', 'git-pilot' ), 403 );
+		}
+		check_admin_referer( 'git_pilot_' . $action );
+	}
+
+	private static function back( $message, $type = 'success', array $args = array() ) {
+		set_transient( 'git_pilot_notice_' . get_current_user_id(), array( $type, $message ), 60 );
+		wp_safe_redirect( self::url( $args ) );
+		exit;
+	}
+
+	private static function req( $key, $default = '' ) {
+		// phpcs:ignore WordPress.Security.NonceVerification -- every caller ran guard() first.
+		return isset( $_REQUEST[ $key ] ) ? wp_unslash( $_REQUEST[ $key ] ) : $default;
+	}
+
+	/** Clean a package array coming from the form or an import file. */
+	public static function sanitize_package( array $in ) {
+		$out = array();
+		if ( ! empty( $in['repo_url'] ) ) {
+			$parsed = Git_Pilot_Provider::parse_url( sanitize_text_field( $in['repo_url'] ), isset( $in['provider'] ) ? $in['provider'] : 'github' );
+			$in     = array_merge( $in, $parsed );
+		}
+		$out['type']     = ( isset( $in['type'] ) && 'theme' === $in['type'] ) ? 'theme' : 'plugin';
+		$out['provider'] = isset( $in['provider'], Git_Pilot_Provider::DEFAULT_HOSTS[ $in['provider'] ] ) ? $in['provider'] : 'github';
+		$out['host']     = isset( $in['host'] ) ? strtolower( preg_replace( '/[^A-Za-z0-9.\-:]/', '', $in['host'] ) ) : '';
+		$out['repo']     = isset( $in['repo'] ) ? trim( preg_replace( '#[^A-Za-z0-9._/\-]#', '', $in['repo'] ), '/' ) : '';
+		$out['subdir']   = isset( $in['subdir'] ) ? trim( preg_replace( '#[^A-Za-z0-9._/\-]#', '', str_replace( '..', '', $in['subdir'] ) ), '/' ) : '';
+		$repo_base       = basename( $out['repo'] );
+		$out['slug']     = sanitize_key( ! empty( $in['slug'] ) ? $in['slug'] : ( '' !== $out['subdir'] ? basename( $out['subdir'] ) : $repo_base ) );
+		$out['slug']     = preg_replace( '/[^a-z0-9_\-]/', '', str_replace( '_', '-', $out['slug'] ) );
+		$out['track']    = ( isset( $in['track'] ) && 'tag' === $in['track'] ) ? 'tag' : 'branch';
+		$out['branch']   = isset( $in['branch'] ) && '' !== trim( $in['branch'] ) ? preg_replace( '#[^A-Za-z0-9._/\-]#', '', $in['branch'] ) : 'main';
+		$out['mode']     = isset( $in['mode'] ) && in_array( $in['mode'], array( 'auto', 'approve', 'off' ), true ) ? $in['mode'] : 'auto';
+		$out['poll']     = ! empty( $in['poll'] );
+		$out['activate'] = ! empty( $in['activate'] );
+		$out['keep_backups'] = isset( $in['keep_backups'] ) ? max( 0, min( 20, (int) $in['keep_backups'] ) ) : 3;
+
+		$env = array();
+		if ( isset( $in['env_branches'] ) && is_array( $in['env_branches'] ) ) {
+			foreach ( $in['env_branches'] as $k => $v ) {
+				$k = sanitize_key( $k );
+				$v = preg_replace( '#[^A-Za-z0-9._/\-]#', '', (string) $v );
+				if ( '' !== $k && '' !== $v ) {
+					$env[ $k ] = $v;
+				}
+			}
+		}
+		$out['env_branches'] = $env;
+		return $out;
+	}
+
+	/* ---------- actions ---------- */
+
+	public static function action_save() {
+		self::guard( 'save' );
+		$id    = sanitize_key( self::req( 'id' ) );
+		$input = (array) self::req( 'pkg', array() );
+		$clean = self::sanitize_package( $input );
+		if ( '' === $clean['repo'] || '' === $clean['slug'] ) {
+			self::back( 'Repository and folder name are required.', 'error', array( 'view' => 'edit', 'id' => $id ) );
+		}
+		$existing = $id ? Git_Pilot_Store::get( $id ) : null;
+		$pkg      = $existing ? array_merge( $existing, $clean ) : $clean;
+		$token    = isset( $input['token'] ) ? trim( $input['token'] ) : '';
+		if ( ! empty( $input['token_clear'] ) ) {
+			$pkg['token'] = '';
+		} elseif ( '' !== $token ) {
+			$pkg['token'] = Git_Pilot_Crypto::encrypt( $token );
+		}
+		foreach ( Git_Pilot_Store::all() as $other ) {
+			if ( $other['id'] !== $pkg['id'] && $other['type'] === $pkg['type'] && $other['slug'] === $pkg['slug'] ) {
+				self::back( 'Another package already deploys to that folder.', 'error', array( 'view' => 'edit', 'id' => $id ) );
+			}
+		}
+		// Check access straight away so a wrong repo or missing token shows up now, not at deploy time.
+		$probe = Git_Pilot_Provider::for_package( $pkg, true )->resolve( Git_Pilot_Store::branch_for( $pkg ) );
+		$pkg   = Git_Pilot_Store::save( $pkg );
+		if ( is_wp_error( $probe ) ) {
+			self::back( 'Saved, but the repository could not be read: ' . $probe->get_error_message(), 'warning', array( 'view' => 'edit', 'id' => $pkg['id'] ) );
+		}
+		$exists = is_dir( Git_Pilot_Deployer::target_dir( $pkg ) );
+		self::back(
+			$exists && ! $pkg['deployed_sha']
+				? sprintf( 'Saved. Folder "%s" already exists; the first deploy will replace it (a backup is kept). Latest commit: %s', $pkg['slug'], $probe['short'] . ' ' . $probe['message'] )
+				: sprintf( 'Saved. Latest commit on %s: %s %s', Git_Pilot_Store::branch_for( $pkg ), $probe['short'], $probe['message'] ),
+			'success',
+			array( 'view' => 'versions', 'id' => $pkg['id'] )
+		);
+	}
+
+	public static function action_delete() {
+		self::guard( 'delete' );
+		Git_Pilot_Store::delete( sanitize_key( self::req( 'id' ) ) );
+		self::back( 'Package unlinked. Its files were left in place.' );
+	}
+
+	public static function action_deploy() {
+		self::guard( 'deploy' );
+		$id  = sanitize_key( self::req( 'id' ) );
+		$ref = trim( sanitize_text_field( self::req( 'ref' ) ) );
+		$pin = ! empty( self::req( 'pin' ) );
+		$res = Git_Pilot_Deployer::deploy( $id, '' === $ref ? null : $ref, $pin ? 'manual+pin' : 'manual' );
+		if ( is_wp_error( $res ) ) {
+			self::back( 'Deploy failed: ' . $res->get_error_message(), 'error', array( 'view' => 'versions', 'id' => $id ) );
+		}
+		Git_Pilot_Store::patch( $id, array( 'pinned' => $pin ? $res['sha'] : '' ) );
+		self::back(
+			sprintf( 'Deployed %s (%s)%s.', substr( $res['sha'], 0, 7 ), esc_html( $res['message'] ), $pin ? ' and pinned: auto-pull will wait until you unpin' : '' ),
+			'success',
+			array( 'view' => 'versions', 'id' => $id )
+		);
+	}
+
+	public static function action_pin() {
+		self::guard( 'pin' );
+		$id  = sanitize_key( self::req( 'id' ) );
+		$pkg = Git_Pilot_Store::get( $id );
+		if ( $pkg && $pkg['deployed_sha'] ) {
+			Git_Pilot_Store::patch( $id, array( 'pinned' => $pkg['deployed_sha'] ) );
+		}
+		self::back( 'Pinned to the current commit. New pushes are recorded as pending, not deployed.', 'success', array( 'view' => 'versions', 'id' => $id ) );
+	}
+
+	public static function action_unpin() {
+		self::guard( 'unpin' );
+		$id = sanitize_key( self::req( 'id' ) );
+		Git_Pilot_Store::patch( $id, array( 'pinned' => '' ) );
+		self::back( 'Unpinned. Auto-pull is active again (use "Deploy pending" to catch up now).', 'success', array( 'view' => 'versions', 'id' => $id ) );
+	}
+
+	public static function action_restore() {
+		self::guard( 'restore' );
+		$id  = sanitize_key( self::req( 'id' ) );
+		$res = Git_Pilot_Deployer::restore_backup( $id, sanitize_file_name( self::req( 'backup' ) ) );
+		if ( is_wp_error( $res ) ) {
+			self::back( $res->get_error_message(), 'error', array( 'view' => 'versions', 'id' => $id ) );
+		}
+		Git_Pilot_Store::patch( $id, array( 'pinned' => (string) Git_Pilot_Store::get( $id )['deployed_sha'] ) );
+		self::back( 'Backup restored and pinned, so auto-pull will not overwrite it. Unpin when ready.', 'success', array( 'view' => 'versions', 'id' => $id ) );
+	}
+
+	public static function action_check() {
+		self::guard( 'check' );
+		$id  = sanitize_key( self::req( 'id' ) );
+		$pkg = Git_Pilot_Store::get( $id );
+		$res = $pkg ? Git_Pilot_Poller::check( $pkg, 'check' ) : new WP_Error( 'x', 'Unknown package.' );
+		if ( is_wp_error( $res ) ) {
+			self::back( $res->get_error_message(), 'error' );
+		}
+		self::back( null === $res ? 'Up to date.' : sprintf( 'Update available: %s %s', $res['short'], $res['message'] ), null === $res ? 'success' : 'warning' );
+	}
+
+	public static function action_new_secret() {
+		self::guard( 'new_secret' );
+		$id = sanitize_key( self::req( 'id' ) );
+		Git_Pilot_Store::patch( $id, array( 'secret' => wp_generate_password( 40, false, false ) ) );
+		self::back( 'New webhook secret created. Update it at your git host.', 'warning', array( 'view' => 'edit', 'id' => $id ) );
+	}
+
+	public static function action_dismiss() {
+		self::guard( 'dismiss' );
+		$id = sanitize_key( self::req( 'id' ) );
+		Git_Pilot_Store::patch( $id, array( 'pending_sha' => '', 'pending_ref' => '', 'pending_msg' => '' ) );
+		self::back( 'Pending update dismissed.', 'success', array( 'view' => 'versions', 'id' => $id ) );
+	}
+
+	public static function action_settings() {
+		self::guard( 'settings' );
+		$in       = (array) self::req( 's', array() );
+		$settings = Git_Pilot_Store::settings();
+		$old      = $settings['poll_interval'];
+
+		$settings['environment']   = sanitize_key( isset( $in['environment'] ) ? $in['environment'] : 'production' );
+		$settings['poll_interval'] = isset( $in['poll_interval'] ) && in_array( $in['poll_interval'], array( 'git_pilot_5min', 'git_pilot_15min', 'hourly', 'twicedaily', 'never' ), true ) ? $in['poll_interval'] : 'git_pilot_15min';
+		$settings['notify_email']  = sanitize_email( isset( $in['notify_email'] ) ? $in['notify_email'] : '' );
+		$settings['notify_on']     = isset( $in['notify_on'] ) && in_array( $in['notify_on'], array( 'none', 'failure', 'all' ), true ) ? $in['notify_on'] : 'failure';
+		$settings['github_client'] = preg_replace( '/[^A-Za-z0-9._\-]/', '', isset( $in['github_client'] ) ? $in['github_client'] : '' );
+
+		$host  = strtolower( preg_replace( '/[^A-Za-z0-9.\-:]/', '', isset( $in['token_host'] ) ? $in['token_host'] : '' ) );
+		$token = isset( $in['token_value'] ) ? trim( $in['token_value'] ) : '';
+		if ( '' !== $host && '' !== $token ) {
+			$settings['tokens'][ $host ] = Git_Pilot_Crypto::encrypt( $token );
+		}
+		Git_Pilot_Store::save_settings( $settings );
+		if ( $old !== $settings['poll_interval'] ) {
+			Git_Pilot_Poller::schedule();
+		}
+		self::back( 'Settings saved.', 'success', array( 'view' => 'settings' ) );
+	}
+
+	public static function action_disconnect() {
+		self::guard( 'disconnect' );
+		$settings = Git_Pilot_Store::settings();
+		unset( $settings['tokens'][ sanitize_text_field( self::req( 'host' ) ) ] );
+		Git_Pilot_Store::save_settings( $settings );
+		self::back( 'Token removed.', 'success', array( 'view' => 'settings' ) );
+	}
+
+	public static function action_export() {
+		self::guard( 'export' );
+		nocache_headers();
+		header( 'Content-Type: application/json' );
+		header( 'Content-Disposition: attachment; filename=git-pilot-' . gmdate( 'Ymd' ) . '.json' );
+		echo wp_json_encode( array( 'git_pilot' => 1, 'packages' => Git_Pilot_Store::export() ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
+		exit;
+	}
+
+	public static function action_import() {
+		self::guard( 'import' );
+		$json = (string) self::req( 'json' );
+		// phpcs:ignore WordPress.Security.NonceVerification
+		if ( '' === trim( $json ) && ! empty( $_FILES['file']['tmp_name'] ) && is_uploaded_file( $_FILES['file']['tmp_name'] ) ) {
+			$json = (string) file_get_contents( $_FILES['file']['tmp_name'] ); // phpcs:ignore
+		}
+		$data = json_decode( $json, true );
+		if ( ! is_array( $data ) || ! isset( $data['packages'] ) || ! is_array( $data['packages'] ) ) {
+			self::back( 'That is not a Git Pilot export file.', 'error', array( 'view' => 'settings' ) );
+		}
+		$n = Git_Pilot_Store::import( $data['packages'] );
+		self::back( sprintf( 'Imported %d package(s). Add tokens for private repositories, then deploy each once.', $n ) );
+	}
+
+	public static function action_clear_log() {
+		self::guard( 'clear_log' );
+		Git_Pilot_Log::clear();
+		self::back( 'Log cleared.', 'success', array( 'view' => 'log' ) );
+	}
+
+	public static function ajax_device_start() {
+		check_ajax_referer( 'git_pilot_device' );
+		if ( ! current_user_can( self::cap() ) ) {
+			wp_send_json_error( 'forbidden', 403 );
+		}
+		$res = Git_Pilot_Device_Flow::start();
+		is_wp_error( $res ) ? wp_send_json_error( $res->get_error_message() ) : wp_send_json_success( $res );
+	}
+
+	public static function ajax_device_poll() {
+		check_ajax_referer( 'git_pilot_device' );
+		if ( ! current_user_can( self::cap() ) ) {
+			wp_send_json_error( 'forbidden', 403 );
+		}
+		$res = Git_Pilot_Device_Flow::poll();
+		is_wp_error( $res ) ? wp_send_json_error( $res->get_error_message() ) : wp_send_json_success( $res );
+	}
+
+	/* ---------- screens ---------- */
+
+	public static function render() {
+		if ( ! current_user_can( self::cap() ) ) {
+			return;
+		}
+		$view = sanitize_key( isset( $_GET['view'] ) ? wp_unslash( $_GET['view'] ) : 'list' ); // phpcs:ignore WordPress.Security.NonceVerification
+		$id   = sanitize_key( isset( $_GET['id'] ) ? wp_unslash( $_GET['id'] ) : '' ); // phpcs:ignore WordPress.Security.NonceVerification
+		$env  = Git_Pilot_Store::settings()['environment'];
+		echo '<div class="wrap git-pilot"><h1 class="wp-heading-inline">Git Pilot</h1> ';
+		printf( '<span class="gp-env gp-env-%1$s">%1$s</span>', esc_html( $env ) );
+		self::styles();
+		$tabs = array(
+			'list'     => 'Packages',
+			'edit'     => 'Add package',
+			'settings' => 'Settings',
+			'log'      => 'Log',
+		);
+		echo '<nav class="nav-tab-wrapper">';
+		foreach ( $tabs as $k => $label ) {
+			$active = ( $k === $view || ( 'versions' === $view && 'list' === $k ) ) && ! ( 'edit' === $k && $id );
+			printf( '<a href="%s" class="nav-tab%s">%s</a>', esc_url( self::url( array( 'view' => $k ) ) ), $active ? ' nav-tab-active' : '', esc_html( 'edit' === $k && $id && 'edit' === $view ? 'Edit package' : $label ) );
+		}
+		echo '</nav>';
+		$notice = get_transient( 'git_pilot_notice_' . get_current_user_id() );
+		if ( $notice ) {
+			delete_transient( 'git_pilot_notice_' . get_current_user_id() );
+			printf( '<div class="notice notice-%s is-dismissible"><p>%s</p></div>', esc_attr( $notice[0] ), esc_html( $notice[1] ) );
+		}
+		switch ( $view ) {
+			case 'edit':
+				self::screen_edit( $id );
+				break;
+			case 'versions':
+				self::screen_versions( $id );
+				break;
+			case 'settings':
+				self::screen_settings();
+				break;
+			case 'log':
+				self::screen_log();
+				break;
+			default:
+				self::screen_list();
+		}
+		echo '</div>';
+	}
+
+	private static function styles() {
+		?>
+		<style>
+			.git-pilot .gp-env{display:inline-block;padding:2px 10px;border-radius:12px;font-weight:600;text-transform:uppercase;font-size:11px;background:#dcdcde;vertical-align:middle}
+			.git-pilot .gp-env-production{background:#d63638;color:#fff}.git-pilot .gp-env-staging{background:#dba617;color:#000}.git-pilot .gp-env-development,.git-pilot .gp-env-local{background:#00a32a;color:#fff}
+			.git-pilot code.gp-sha{font-size:12px}.git-pilot .gp-badge{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;background:#f0f0f1;margin-left:4px}
+			.git-pilot .gp-pinned{background:#2271b1;color:#fff}.git-pilot .gp-pending{background:#dba617}.git-pilot .gp-err{color:#b32d2e}
+			.git-pilot .gp-hook{font-family:monospace;width:100%;max-width:640px}.git-pilot .gp-box{background:#fff;border:1px solid #c3c4c7;padding:12px 16px;margin:16px 0;max-width:1100px}
+			.git-pilot .gp-current{background:#edfaef}.git-pilot table.widefat td{vertical-align:middle}.git-pilot .gp-inline{display:inline}
+		</style>
+		<?php
+	}
+
+	private static function screen_list() {
+		$all = Git_Pilot_Store::all();
+		if ( ! $all ) {
+			printf( '<div class="gp-box"><h2>No packages yet</h2><p>Link a plugin or theme to a Git repository. Public repositories need no login; private ones need an access token or the GitHub code sign-in (Settings).</p><p><a class="button button-primary" href="%s">Add package</a></p></div>', esc_url( self::url( array( 'view' => 'edit' ) ) ) );
+			return;
+		}
+		echo '<table class="widefat striped" style="margin-top:16px"><thead><tr><th>Package</th><th>Repository</th><th>Tracks</th><th>Deployed</th><th>Auto-pull</th><th>Actions</th></tr></thead><tbody>';
+		foreach ( $all as $p ) {
+			$prov = Git_Pilot_Provider::for_package( $p );
+			echo '<tr><td><strong>' . esc_html( $p['slug'] ) . '</strong> <span class="gp-badge">' . esc_html( $p['type'] ) . '</span>';
+			if ( $p['pinned'] ) {
+				echo '<span class="gp-badge gp-pinned">pinned</span>';
+			}
+			if ( $p['pending_sha'] ) {
+				echo '<span class="gp-badge gp-pending">update waiting</span>';
+			}
+			if ( $p['last_error'] ) {
+				echo '<br><small class="gp-err">' . esc_html( $p['last_error'] ) . '</small>';
+			}
+			echo '</td><td><a href="' . esc_url( $prov->web_url() ) . '" target="_blank" rel="noopener">' . esc_html( $p['repo'] ) . '</a><br><small>' . esc_html( Git_Pilot_Provider::labels()[ $p['provider'] ] . ( $p['subdir'] ? ' · /' . $p['subdir'] : '' ) ) . '</small></td>';
+			echo '<td>' . esc_html( 'tag' === $p['track'] ? 'newest tag' : Git_Pilot_Store::branch_for( $p ) ) . '</td><td>';
+			if ( $p['deployed_sha'] ) {
+				printf( '<a href="%s" target="_blank" rel="noopener"><code class="gp-sha">%s</code></a> %s<br><small>%s ago</small>', esc_url( $prov->commit_url( $p['deployed_sha'] ) ), esc_html( substr( $p['deployed_sha'], 0, 7 ) ), esc_html( wp_trim_words( $p['deployed_msg'], 8 ) ), esc_html( human_time_diff( $p['deployed_at'] ) ) );
+			} else {
+				echo '<em>never</em>';
+			}
+			$modes = array( 'auto' => 'on push', 'approve' => 'needs approval', 'off' => 'off' );
+			echo '</td><td>' . esc_html( $modes[ $p['mode'] ] ) . ( $p['poll'] ? '<br><small>+ polling</small>' : '' ) . '</td><td>';
+			printf( '<a class="button button-primary" href="%s">Deploy latest</a> ', esc_url( self::action_url( 'deploy', array( 'id' => $p['id'] ) ) ) );
+			printf( '<a class="button" href="%s">Versions</a> ', esc_url( self::url( array( 'view' => 'versions', 'id' => $p['id'] ) ) ) );
+			printf( '<a class="button" href="%s">Check</a> ', esc_url( self::action_url( 'check', array( 'id' => $p['id'] ) ) ) );
+			printf( '<a class="button" href="%s">Edit</a>', esc_url( self::url( array( 'view' => 'edit', 'id' => $p['id'] ) ) ) );
+			echo '</td></tr>';
+		}
+		echo '</tbody></table>';
+	}
+
+	private static function screen_edit( $id ) {
+		$p     = $id ? Git_Pilot_Store::get( $id ) : null;
+		$isnew = ! $p;
+		$p     = $p ? $p : Git_Pilot_Store::package_defaults();
+		$repo  = '' === $p['repo'] ? '' : Git_Pilot_Provider::for_package( $p )->web_url();
+		?>
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+			<input type="hidden" name="action" value="git_pilot_save">
+			<input type="hidden" name="id" value="<?php echo esc_attr( $p['id'] ); ?>">
+			<?php wp_nonce_field( 'git_pilot_save' ); ?>
+			<table class="form-table" role="presentation">
+				<tr><th><label for="gp-url">Repository URL</label></th><td>
+					<input id="gp-url" name="pkg[repo_url]" type="text" class="regular-text code" required value="<?php echo esc_attr( $repo ); ?>" placeholder="https://github.com/owner/my-plugin">
+					<p class="description">GitHub, GitLab, Bitbucket, Gitea, Forgejo or Codeberg, including self-hosted servers. Paste the address from your browser.</p>
+					<p><label>Host type for self-hosted URLs: <select name="pkg[provider]">
+					<?php foreach ( Git_Pilot_Provider::labels() as $k => $l ) : ?>
+						<option value="<?php echo esc_attr( $k ); ?>" <?php selected( $p['provider'], $k ); ?>><?php echo esc_html( $l ); ?></option>
+					<?php endforeach; ?>
+					</select></label></p>
+				</td></tr>
+				<tr><th>Type</th><td>
+					<label><input type="radio" name="pkg[type]" value="plugin" <?php checked( $p['type'], 'plugin' ); ?>> Plugin</label> &nbsp;
+					<label><input type="radio" name="pkg[type]" value="theme" <?php checked( $p['type'], 'theme' ); ?>> Theme</label>
+				</td></tr>
+				<tr><th><label for="gp-slug">Folder name</label></th><td>
+					<input id="gp-slug" name="pkg[slug]" type="text" class="regular-text code" value="<?php echo esc_attr( $p['slug'] ); ?>" placeholder="defaults to the repository name">
+					<p class="description">Folder inside wp-content/plugins or wp-content/themes. Use an existing folder's name to take over a plugin/theme you already have.</p>
+				</td></tr>
+				<tr><th><label for="gp-subdir">Folder in repository</label></th><td>
+					<input id="gp-subdir" name="pkg[subdir]" type="text" class="regular-text code" value="<?php echo esc_attr( $p['subdir'] ); ?>" placeholder="(repository root)">
+					<p class="description">For monorepos, e.g. <code>wp-content/themes/my-theme</code>.</p>
+				</td></tr>
+				<tr><th>Deploy from</th><td>
+					<label><input type="radio" name="pkg[track]" value="branch" <?php checked( $p['track'], 'branch' ); ?>> Branch</label>
+					<input name="pkg[branch]" type="text" class="code" value="<?php echo esc_attr( $p['branch'] ); ?>"> &nbsp;
+					<label><input type="radio" name="pkg[track]" value="tag" <?php checked( $p['track'], 'tag' ); ?>> Newest tag / release</label>
+				</td></tr>
+				<tr><th>Branch per environment</th><td>
+					<?php
+					$envs = array( 'production', 'staging', 'development', 'local' );
+					foreach ( $envs as $e ) {
+						printf( '<label style="display:inline-block;margin-right:12px">%s <input name="pkg[env_branches][%s]" type="text" class="code" size="12" value="%s" placeholder="(default)"></label>', esc_html( $e ), esc_attr( $e ), esc_attr( isset( $p['env_branches'][ $e ] ) ? $p['env_branches'][ $e ] : '' ) );
+					}
+					?>
+					<p class="description">Optional. This site is <strong><?php echo esc_html( Git_Pilot_Store::settings()['environment'] ); ?></strong>. Example: staging follows <code>develop</code>, production follows <code>main</code>. Export the config from one site and import it on the other.</p>
+				</td></tr>
+				<tr><th><label for="gp-token">Access token</label></th><td>
+					<input id="gp-token" name="pkg[token]" type="password" class="regular-text code" autocomplete="new-password" placeholder="<?php echo $p['token'] ? esc_attr( 'saved — leave empty to keep' ) : esc_attr( 'only for private repositories' ); ?>">
+					<?php if ( $p['token'] ) : ?>
+						<label><input type="checkbox" name="pkg[token_clear]" value="1"> remove saved token</label>
+					<?php endif; ?>
+					<p class="description">Leave empty for public repositories. Private: GitHub fine-grained token (Contents: read), GitLab token (read_api), Bitbucket access token or <code>username:app_password</code>, Gitea token. Or connect GitHub once in Settings with a code. Stored encrypted.</p>
+				</td></tr>
+				<tr><th>When you push</th><td>
+					<label><input type="radio" name="pkg[mode]" value="auto" <?php checked( $p['mode'], 'auto' ); ?>> Pull and deploy automatically</label><br>
+					<label><input type="radio" name="pkg[mode]" value="approve" <?php checked( $p['mode'], 'approve' ); ?>> Wait for my approval (shows "update waiting")</label><br>
+					<label><input type="radio" name="pkg[mode]" value="off" <?php checked( $p['mode'], 'off' ); ?>> Do nothing (manual deploys only)</label><br><br>
+					<label><input type="checkbox" name="pkg[poll]" value="1" <?php checked( $p['poll'] ); ?>> Also check for new commits on a schedule (works when the git host can't reach this site)</label>
+				</td></tr>
+				<tr><th>Backups</th><td>
+					Keep <input name="pkg[keep_backups]" type="number" min="0" max="20" value="<?php echo esc_attr( $p['keep_backups'] ); ?>" class="small-text"> previous versions on the server for instant rollback.
+				</td></tr>
+				<tr><th>First install</th><td><label><input type="checkbox" name="pkg[activate]" value="1" <?php checked( $p['activate'] ); ?>> Activate the plugin after it is installed the first time</label></td></tr>
+			</table>
+			<?php submit_button( $isnew ? 'Add package' : 'Save changes' ); ?>
+		</form>
+		<?php
+		if ( ! $isnew ) {
+			self::webhook_help( $p );
+			printf(
+				'<p><a class="button-link-delete" href="%s" onclick="return confirm(\'Unlink this package? Files stay in place.\')">Unlink package</a></p>',
+				esc_url( self::action_url( 'delete', array( 'id' => $p['id'] ) ) )
+			);
+		}
+	}
+
+	private static function webhook_help( array $p ) {
+		$url = Git_Pilot_Webhook::url( $p );
+		?>
+		<div class="gp-box">
+			<h2>Auto-pull on push (webhook)</h2>
+			<p><label>Payload URL<br><input class="gp-hook" readonly onclick="this.select()" value="<?php echo esc_attr( $url ); ?>"></label></p>
+			<p><label>Secret<br><input class="gp-hook" readonly onclick="this.select()" value="<?php echo esc_attr( $p['secret'] ); ?>"></label>
+			<a href="<?php echo esc_url( self::action_url( 'new_secret', array( 'id' => $p['id'] ) ) ); ?>">make a new secret</a></p>
+			<ul style="list-style:disc;margin-left:20px">
+				<li><strong>GitHub / Gitea / Forgejo:</strong> Settings → Webhooks → Add webhook. Content type <code>application/json</code>, paste the secret, event: <em>push</em> (add <em>release</em> if you deploy tags).</li>
+				<li><strong>GitLab:</strong> Settings → Webhooks. URL above, put the secret in <em>Secret token</em>, trigger: <em>Push events</em> (and <em>Tag push</em>).</li>
+				<li><strong>Bitbucket:</strong> Repository settings → Webhooks. URL above, paste the secret, trigger: <em>Repository push</em>.</li>
+				<li><strong>GitHub Actions / any CI:</strong> <code>curl -fsS -X POST -H "X-Git-Pilot-Secret: $SECRET" "<?php echo esc_html( $url ); ?>"</code> (deploys the newest commit this site tracks; add <code>-d '{"ref":"refs/heads/main","after":"&lt;sha&gt;"}'</code> for an exact commit).</li>
+			</ul>
+		</div>
+		<?php
+	}
+
+	private static function deploy_button( $id, $ref, $label = 'Deploy', $primary = false ) {
+		printf( '<a class="button%s" href="%s">%s</a> ', $primary ? ' button-primary' : '', esc_url( self::action_url( 'deploy', array( 'id' => $id, 'ref' => $ref ) ) ), esc_html( $label ) );
+		printf( '<a class="button" title="Deploy and keep this version until you unpin" href="%s">Deploy &amp; pin</a>', esc_url( self::action_url( 'deploy', array( 'id' => $id, 'ref' => $ref, 'pin' => 1 ) ) ) );
+	}
+
+	private static function screen_versions( $id ) {
+		$p = Git_Pilot_Store::get( $id );
+		if ( ! $p ) {
+			echo '<p>Unknown package.</p>';
+			return;
+		}
+		$prov   = Git_Pilot_Provider::for_package( $p, true );
+		$branch = sanitize_text_field( isset( $_GET['branch'] ) ? wp_unslash( $_GET['branch'] ) : Git_Pilot_Store::branch_for( $p ) ); // phpcs:ignore WordPress.Security.NonceVerification
+		$tab    = sanitize_key( isset( $_GET['tab'] ) ? wp_unslash( $_GET['tab'] ) : 'commits' ); // phpcs:ignore WordPress.Security.NonceVerification
+
+		echo '<div class="gp-box"><h2 style="margin-top:0">' . esc_html( $p['slug'] ) . ' <small>' . esc_html( $p['repo'] ) . '</small></h2>';
+		if ( $p['deployed_sha'] ) {
+			printf( '<p>Running: <a href="%s" target="_blank" rel="noopener"><code>%s</code></a> %s <small>(%s, %s ago)</small>', esc_url( $prov->commit_url( $p['deployed_sha'] ) ), esc_html( substr( $p['deployed_sha'], 0, 7 ) ), esc_html( $p['deployed_msg'] ), esc_html( $p['deployed_ref'] ), esc_html( human_time_diff( $p['deployed_at'] ) ) );
+		} else {
+			echo '<p>Not deployed yet.';
+		}
+		if ( $p['pinned'] ) {
+			printf( ' <span class="gp-badge gp-pinned">pinned</span> <a href="%s">unpin</a>', esc_url( self::action_url( 'unpin', array( 'id' => $id ) ) ) );
+		} elseif ( $p['deployed_sha'] ) {
+			printf( ' &nbsp;<a href="%s" title="Keep this version; new pushes wait">pin this version</a>', esc_url( self::action_url( 'pin', array( 'id' => $id ) ) ) );
+		}
+		echo '</p>';
+		if ( $p['pending_sha'] ) {
+			printf( '<p><span class="gp-badge gp-pending">update waiting</span> <code>%s</code> %s (%s) ', esc_html( substr( $p['pending_sha'], 0, 7 ) ), esc_html( $p['pending_msg'] ), esc_html( $p['pending_ref'] ) );
+			self::deploy_button( $id, $p['pending_sha'], 'Deploy pending', true );
+			printf( ' <a href="%s">dismiss</a></p>', esc_url( self::action_url( 'dismiss', array( 'id' => $id ) ) ) );
+		}
+		?>
+		<form method="get" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="gp-inline">
+			<input type="hidden" name="action" value="git_pilot_deploy"><input type="hidden" name="id" value="<?php echo esc_attr( $id ); ?>">
+			<?php wp_nonce_field( 'git_pilot_deploy', '_wpnonce', false ); ?>
+			Deploy any commit SHA, tag or branch: <input name="ref" type="text" class="code" placeholder="e.g. a1b2c3d or v1.4.0" required>
+			<label><input type="checkbox" name="pin" value="1"> pin</label>
+			<button class="button">Deploy</button>
+		</form>
+		<?php
+		echo '</div>';
+
+		$tabs = array( 'commits' => 'Commits', 'tags' => 'Tags', 'branches' => 'Branches', 'backups' => 'Local backups' );
+		echo '<h2 class="nav-tab-wrapper">';
+		foreach ( $tabs as $k => $l ) {
+			printf( '<a class="nav-tab%s" href="%s">%s</a>', $k === $tab ? ' nav-tab-active' : '', esc_url( self::url( array( 'view' => 'versions', 'id' => $id, 'tab' => $k ) ) ), esc_html( $l ) );
+		}
+		echo '</h2>';
+
+		if ( 'backups' === $tab ) {
+			$backups = Git_Pilot_Deployer::backups( $p );
+			if ( ! $backups ) {
+				echo '<p>No local backups yet. One is kept each time a deploy replaces the previous version.</p>';
+				return;
+			}
+			echo '<table class="widefat striped"><thead><tr><th>Saved</th><th>Commit</th><th></th></tr></thead><tbody>';
+			foreach ( $backups as $b ) {
+				printf(
+					'<tr><td>%s</td><td><code>%s</code></td><td><a class="button" href="%s" onclick="return confirm(\'Restore this backup?\')">Restore</a></td></tr>',
+					esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', $b['time'] ), 'Y-m-d H:i' ) ),
+					esc_html( $b['sha'] ? substr( $b['sha'], 0, 7 ) : 'unknown' ),
+					esc_url( self::action_url( 'restore', array( 'id' => $id, 'backup' => $b['name'] ) ) )
+				);
+			}
+			echo '</tbody></table>';
+			return;
+		}
+
+		if ( 'tags' === $tab || 'branches' === $tab ) {
+			$refs = $prov->refs( $tab );
+			if ( is_wp_error( $refs ) ) {
+				echo '<div class="notice notice-error inline"><p>' . esc_html( $refs->get_error_message() ) . '</p></div>';
+				return;
+			}
+			echo '<table class="widefat striped"><thead><tr><th>Name</th><th>Commit</th><th></th></tr></thead><tbody>';
+			foreach ( $refs as $r ) {
+				$current = $r['sha'] && $r['sha'] === $p['deployed_sha'];
+				echo '<tr' . ( $current ? ' class="gp-current"' : '' ) . '><td><strong>' . esc_html( $r['name'] ) . '</strong>' . ( $current ? ' <span class="gp-badge">running</span>' : '' ) . '</td><td><code>' . esc_html( substr( $r['sha'], 0, 7 ) ) . '</code></td><td>';
+				self::deploy_button( $id, $r['name'] );
+				if ( 'branches' === $tab ) {
+					printf( ' <a class="button-link" href="%s">commits</a>', esc_url( self::url( array( 'view' => 'versions', 'id' => $id, 'tab' => 'commits', 'branch' => $r['name'] ) ) ) );
+				}
+				echo '</td></tr>';
+			}
+			echo '</tbody></table>';
+			return;
+		}
+
+		$commits = $prov->commits( $branch, 30 );
+		printf( '<p>Branch <strong>%s</strong> — newest first. Pick any commit to deploy it (that is also how you roll back).</p>', esc_html( $branch ) );
+		if ( is_wp_error( $commits ) ) {
+			echo '<div class="notice notice-error inline"><p>' . esc_html( $commits->get_error_message() ) . '</p></div>';
+			return;
+		}
+		echo '<table class="widefat striped"><thead><tr><th>Commit</th><th>Message</th><th>Author</th><th>Date</th><th></th></tr></thead><tbody>';
+		foreach ( $commits as $c ) {
+			$current = $c['sha'] === $p['deployed_sha'];
+			printf(
+				'<tr%s><td><a href="%s" target="_blank" rel="noopener"><code>%s</code></a></td><td>%s%s</td><td>%s</td><td>%s</td><td>',
+				$current ? ' class="gp-current"' : '',
+				esc_url( $c['url'] ),
+				esc_html( $c['short'] ),
+				esc_html( $c['message'] ),
+				$current ? ' <span class="gp-badge">running</span>' : '',
+				esc_html( $c['author'] ),
+				esc_html( $c['date'] ? human_time_diff( strtotime( $c['date'] ) ) . ' ago' : '' )
+			);
+			if ( ! $current ) {
+				self::deploy_button( $id, $c['sha'] );
+			}
+			echo '</td></tr>';
+		}
+		echo '</tbody></table>';
+	}
+
+	private static function screen_settings() {
+		$s     = Git_Pilot_Store::settings();
+		$nonce = wp_create_nonce( 'git_pilot_device' );
+		?>
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+			<input type="hidden" name="action" value="git_pilot_settings">
+			<?php wp_nonce_field( 'git_pilot_settings' ); ?>
+			<table class="form-table" role="presentation">
+				<tr><th>This site is</th><td><select name="s[environment]">
+					<?php foreach ( array( 'production', 'staging', 'development', 'local' ) as $e ) : ?>
+						<option value="<?php echo esc_attr( $e ); ?>" <?php selected( $s['environment'], $e ); ?>><?php echo esc_html( $e ); ?></option>
+					<?php endforeach; ?>
+				</select><p class="description">Chooses which branch each package follows when "Branch per environment" is set. Defaults to WP_ENVIRONMENT_TYPE.</p></td></tr>
+				<tr><th>Check for new commits</th><td><select name="s[poll_interval]">
+					<?php
+					$opts = array( 'git_pilot_5min' => 'every 5 minutes', 'git_pilot_15min' => 'every 15 minutes', 'hourly' => 'hourly', 'twicedaily' => 'twice a day', 'never' => 'never (webhooks only)' );
+					foreach ( $opts as $k => $l ) {
+						printf( '<option value="%s" %s>%s</option>', esc_attr( $k ), selected( $s['poll_interval'], $k, false ), esc_html( $l ) );
+					}
+					?>
+				</select></td></tr>
+				<tr><th>Email</th><td><input type="email" name="s[notify_email]" class="regular-text" value="<?php echo esc_attr( $s['notify_email'] ); ?>" placeholder="no emails">
+					<select name="s[notify_on]">
+						<option value="failure" <?php selected( $s['notify_on'], 'failure' ); ?>>on failures and waiting updates</option>
+						<option value="all" <?php selected( $s['notify_on'], 'all' ); ?>>on every deploy</option>
+						<option value="none" <?php selected( $s['notify_on'], 'none' ); ?>>never</option>
+					</select></td></tr>
+				<tr><th>GitHub sign-in with a code</th><td>
+					<input name="s[github_client]" class="regular-text code" value="<?php echo esc_attr( $s['github_client'] ); ?>" placeholder="OAuth App Client ID (Iv1… or Ov23…)">
+					<p class="description">Create an OAuth App at github.com/settings/developers, tick <em>Enable Device Flow</em>, paste its Client ID, save, then press Connect. No client secret and no callback URL are needed.</p>
+					<p><button type="button" class="button" id="gp-connect">Connect GitHub with a code</button> <span id="gp-device"></span></p>
+				</td></tr>
+				<tr><th>Account tokens</th><td>
+					<?php if ( $s['tokens'] ) : ?>
+						<ul>
+						<?php foreach ( array_keys( $s['tokens'] ) as $host ) : ?>
+							<li><code><?php echo esc_html( $host ); ?></code> connected — <a href="<?php echo esc_url( self::action_url( 'disconnect', array( 'host' => $host ) ) ); ?>">remove</a></li>
+						<?php endforeach; ?>
+						</ul>
+					<?php endif; ?>
+					<input name="s[token_host]" class="code" placeholder="gitlab.com"> <input name="s[token_value]" type="password" class="regular-text code" autocomplete="new-password" placeholder="token used for every private repo on this host">
+					<p class="description">Used for any package on that host that has no token of its own.</p>
+				</td></tr>
+			</table>
+			<?php submit_button( 'Save settings' ); ?>
+		</form>
+
+		<div class="gp-box">
+			<h2>Move packages between staging and production</h2>
+			<p><a class="button" href="<?php echo esc_url( self::action_url( 'export' ) ); ?>">Export package list (JSON, no tokens)</a></p>
+			<form method="post" enctype="multipart/form-data" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<input type="hidden" name="action" value="git_pilot_import"><?php wp_nonce_field( 'git_pilot_import' ); ?>
+				<input type="file" name="file" accept=".json,application/json"> <button class="button">Import</button>
+			</form>
+		</div>
+		<script>
+		(function(){
+			var btn=document.getElementById('gp-connect'),out=document.getElementById('gp-device');
+			if(!btn){return;}
+			function call(action){var f=new FormData();f.append('action',action);f.append('_ajax_nonce','<?php echo esc_js( $nonce ); ?>');return fetch(ajaxurl,{method:'POST',body:f,credentials:'same-origin'}).then(function(r){return r.json();});}
+			btn.addEventListener('click',function(){
+				btn.disabled=true;out.textContent='…';
+				call('git_pilot_device_start').then(function(r){
+					if(!r.success){out.textContent=r.data;btn.disabled=false;return;}
+					out.innerHTML='Open <a target="_blank" rel="noopener" href="'+r.data.verification_uri+'">'+r.data.verification_uri+'</a> and enter <strong style="font-size:18px;letter-spacing:2px">'+r.data.user_code+'</strong> — waiting…';
+					var wait=Math.max(5,r.data.interval)*1000;
+					(function poll(){setTimeout(function(){call('git_pilot_device_poll').then(function(p){
+						if(p.success&&p.data==='done'){out.textContent='Connected. Private GitHub repositories now work.';setTimeout(function(){location.reload();},1500);}
+						else if(p.success){poll();}
+						else{out.textContent=p.data;btn.disabled=false;}
+					});},wait);})();
+				});
+			});
+		})();
+		</script>
+		<?php
+	}
+
+	private static function screen_log() {
+		$log = Git_Pilot_Log::all();
+		printf( '<p><a class="button" href="%s">Clear log</a></p>', esc_url( self::action_url( 'clear_log', array() ) ) );
+		if ( ! $log ) {
+			echo '<p>Nothing deployed yet.</p>';
+			return;
+		}
+		echo '<table class="widefat striped"><thead><tr><th>When</th><th>Package</th><th>Status</th><th>Commit</th><th>Trigger</th><th>Detail</th></tr></thead><tbody>';
+		foreach ( $log as $e ) {
+			printf(
+				'<tr><td>%s</td><td>%s</td><td><strong class="%s">%s</strong></td><td><code>%s</code> %s<br><small>%s</small></td><td>%s%s</td><td>%s%s</td></tr>',
+				esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', $e['time'] ), 'Y-m-d H:i:s' ) ),
+				esc_html( $e['label'] ),
+				'error' === $e['status'] ? 'gp-err' : '',
+				esc_html( $e['status'] ),
+				esc_html( substr( $e['sha'], 0, 7 ) ),
+				esc_html( $e['message'] ),
+				esc_html( $e['ref'] ),
+				esc_html( $e['trigger'] ),
+				$e['user'] ? '<br><small>' . esc_html( $e['user'] ) . '</small>' : '',
+				esc_html( $e['detail'] ),
+				$e['seconds'] ? ' <small>(' . esc_html( $e['seconds'] ) . 's)</small>' : ''
+			);
+		}
+		echo '</tbody></table>';
+	}
+}

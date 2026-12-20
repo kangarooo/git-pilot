@@ -1,0 +1,25 @@
+=== Git Pilot ===
+Contributors: kangarooo
+Tags: git, deploy, github, gitlab, staging
+Requires at least: 5.8
+Tested up to: 6.9
+Requires PHP: 7.4
+Stable tag: 1.0.0
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on push, pick any commit, pin, roll back, staging branches.
+
+== Description ==
+
+* Public repositories without login; private ones with a token or a GitHub "enter this code" sign-in.
+* Auto-pull on push with signed webhooks, plus a polling fallback.
+* Choose any commit, tag or branch; pin a version; approve mode for production.
+* One-click rollback to an older commit or a local backup.
+* Branch per environment (staging/production), config export/import.
+* WP-CLI and multisite support. No git binary needed.
+
+== Changelog ==
+
+= 1.0.0 =
+* First release.

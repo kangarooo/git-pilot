@@ -1,0 +1,103 @@
+# Git Pilot — deploy WordPress plugins & themes from Git
+
+Push to Git → your WordPress site pulls it. Pick any commit, tag or branch, pin a version, roll back with one click, and run staging and production from different branches.
+
+Free and GPL. Private repositories, all git hosts and all features are included — no paid tier.
+
+## Features
+
+| | |
+|---|---|
+| **Git hosts** | GitHub, GitHub Enterprise, GitLab (cloud & self-hosted), Bitbucket Cloud, Gitea, Forgejo, Codeberg |
+| **Public repos** | Work with no login and no token |
+| **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). GitHub can also be connected with a **code**: the site shows a short code, you type it at github.com/login/device. No callback URL, so it works on localhost and firewalled staging |
+| **Auto-pull on push** | Per-package webhook URL + secret. Signatures verified (GitHub/Gitea/Forgejo/Bitbucket HMAC-SHA256, GitLab token). Only pushes to the tracked branch (or tags) deploy |
+| **Polling fallback** | Cron checks for new commits every 5/15/60 min for sites the git host can't reach |
+| **Choose the version** | Versions screen lists commits, tags and branches; deploy any of them, or type any SHA/tag/branch |
+| **Pin** | Keep a package on one commit; new pushes are recorded as “update waiting” instead of deployed |
+| **Approve mode** | For production: pushes wait for a click (optionally emailed) |
+| **Rollback** | Deploy an older commit, or restore a local backup instantly (last N versions kept on the server — works even if the git host is down) |
+| **Safe swap** | Download → unzip → validate plugin/theme header → move old version to backup → move new in. On failure the old version is put back |
+| **Staging / production** | Site environment (from `WP_ENVIRONMENT_TYPE`) + branch per environment, e.g. staging follows `develop`, production follows `main`. Export/import package lists between sites (tokens excluded) |
+| **Tags / releases** | Track the newest tag instead of a branch |
+| **Monorepos** | Deploy a sub-folder of a repository |
+| **After deploy** | Clears OPcache, object cache and common page caches (WP Rocket, W3TC, Super Cache, LiteSpeed, SiteGround, Fastest Cache, Autoptimize, Breeze, Cache Enabler) |
+| **Log & email** | Deploy log with commit, trigger, user, duration; email on failure / waiting update / every deploy |
+| **WP-CLI** | `wp git-pilot add|list|deploy|commits|pin|unpin|check|backups|restore|export|import` |
+| **Multisite** | Network-admin screen, one config for the network |
+| **No git binary needed** | Uses each host's archive API, so it runs on shared hosting |
+
+## Install
+
+Download the zip of this repository (Code → Download ZIP), upload it in **Plugins → Add New → Upload**, activate. Or:
+
+```bash
+wp plugin install https://github.com/kangarooo/git-pilot/archive/refs/heads/main.zip --activate
+```
+
+Git Pilot can update itself: add `https://github.com/kangarooo/git-pilot` as a package with folder name `git-pilot`.
+
+## Quick start
+
+1. **Git Pilot → Add package**, paste the repository URL (e.g. `https://github.com/you/my-plugin`), choose plugin or theme, branch.
+2. Private repo? Paste a token (GitHub fine-grained token with *Contents: read*; GitLab `read_api`; Bitbucket access token or `user:app_password`; Gitea token) — or connect GitHub once in **Settings** with a code.
+3. **Deploy latest**.
+4. Copy the webhook URL + secret from the package's Edit screen into your repository's webhook settings. From now on every push deploys.
+
+### From the command line
+
+```bash
+wp git-pilot add https://github.com/you/my-plugin --branch=main --deploy
+wp git-pilot commits my-plugin
+wp git-pilot deploy my-plugin --ref=a1b2c3d --pin   # roll back and hold
+wp git-pilot unpin my-plugin
+```
+
+### Deploy from GitHub Actions
+
+See [examples/deploy-on-push.yml](examples/deploy-on-push.yml). Useful when you want tests to pass before the site pulls:
+
+```bash
+curl -fsS -X POST -H "X-Git-Pilot-Secret: $SECRET" \
+  -d "{\"ref\":\"$GITHUB_REF\",\"after\":\"$GITHUB_SHA\"}" \
+  "https://example.com/wp-json/git-pilot/v1/hook/<package-id>"
+```
+
+### Staging and production
+
+1. On staging set **Settings → This site is: staging** (or define `WP_ENVIRONMENT_TYPE`).
+2. In the package set *Branch per environment*: `staging = develop`, `production = main`.
+3. **Settings → Export** on one site, **Import** on the other. Add tokens, deploy once.
+4. Point one webhook at each site — each deploys only its own branch. Use *approve* mode on production if you want a human click.
+
+### Webhook responses
+
+| Response | Meaning |
+|---|---|
+| `{"status":"deployed"}` | New commit is live |
+| `{"status":"pending"}` | Package is pinned or in approve mode; shown as “update waiting” |
+| `{"status":"skipped"}` | Push was to a branch this site doesn't track |
+| `{"status":"unchanged"}` | Commit already deployed |
+| `401` | Bad secret or signature |
+
+## Security notes
+
+* Webhook secrets are per package and compared in constant time; GitHub/Gitea/Bitbucket payloads are verified by HMAC over the body.
+* Tokens are encrypted with a key derived from your `wp-config.php` salts (define `GIT_PILOT_KEY` for a dedicated key). Changing salts invalidates saved tokens.
+* Only users with `install_plugins` (network: `manage_network_plugins`) see the screens. All actions use nonces.
+* Backups live in `wp-content/git-pilot-backups/` with deny rules for Apache.
+
+## How it compares
+
+Built after studying Deployer for Git, WP Pusher, Git Updater, Git It Write and GitHub-to-WordPress-Sync — see [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Roadmap
+
+* Push changes made on the server back to a branch (two-way sync)
+* Run `composer install` / build steps via GitHub Actions artifacts
+* Deploy Markdown files as posts/pages
+* Database + uploads sync between staging and production
+
+## License
+
+GPL-2.0-or-later.
