@@ -35,12 +35,15 @@ class Git_Pilot_CLI {
 				'slug'     => $p['slug'],
 				'repo'     => $p['provider'] . ':' . $p['repo'],
 				'tracks'   => 'tag' === $p['track'] ? 'newest tag' : Git_Pilot_Store::branch_for( $p ),
+				'version'  => Git_Pilot_Deployer::installed_version( $p ),
+				'updated'  => $p['deployed_at'] ? wp_date( 'Y-m-d H:i', $p['deployed_at'] ) : '',
+				'status'   => Git_Pilot_Poller::status( Git_Pilot_Poller::refresh( $p ) )[1],
 				'deployed' => substr( $p['deployed_sha'], 0, 7 ),
 				'mode'     => $p['mode'] . ( $p['pinned'] ? ' (pinned)' : '' ),
 				'pending'  => substr( $p['pending_sha'], 0, 7 ),
 			);
 		}
-		WP_CLI\Utils\format_items( isset( $assoc['format'] ) ? $assoc['format'] : 'table', $rows, array( 'id', 'type', 'slug', 'repo', 'tracks', 'deployed', 'mode', 'pending' ) );
+		WP_CLI\Utils\format_items( isset( $assoc['format'] ) ? $assoc['format'] : 'table', $rows, array( 'id', 'type', 'slug', 'version', 'updated', 'status', 'repo', 'tracks', 'deployed', 'mode', 'pending' ) );
 	}
 
 	/**
@@ -126,7 +129,7 @@ class Git_Pilot_CLI {
 			WP_CLI::error( $res->get_error_message() );
 		}
 		Git_Pilot_Store::patch( $p['id'], array( 'pinned' => isset( $assoc['pin'] ) ? $res['sha'] : '' ) );
-		WP_CLI::success( sprintf( 'Deployed %s %s (%s)%s', substr( $res['sha'], 0, 7 ), $res['message'], $res['ref'], isset( $assoc['pin'] ) ? ' — pinned' : '' ) );
+		WP_CLI::success( sprintf( 'Deployed %s %s (%s). %s%s', substr( $res['sha'], 0, 7 ), $res['message'], $res['ref'], $res['detail'], isset( $assoc['pin'] ) ? ' Pinned.' : '' ) );
 	}
 
 	/**

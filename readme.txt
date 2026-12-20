@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,9 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.4.0 =
+* Shows the installed version of each plugin/theme, when it was updated and whether it is the latest ("Check all for updates now" button), the version in the repository and in a waiting update; the log records version changes (1.2 → 1.3).
 
 = 1.3.0 =
 * "List branches", "Show commits" and "List tags" buttons on the Add/Edit form (work before saving), with deploy buttons for saved packages. Commits / Branches / Tags buttons on every package row.

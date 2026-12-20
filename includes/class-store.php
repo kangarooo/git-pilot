@@ -41,6 +41,10 @@ class Git_Pilot_Store {
 			'pending_ref'   => '',
 			'pending_msg'   => '',
 			'last_error'    => '',
+			'latest_sha'    => '',         // Newest commit on the tracked branch/tag at the last check.
+			'latest_msg'    => '',
+			'latest_date'   => '',
+			'checked_at'    => 0,
 		);
 	}
 

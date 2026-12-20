@@ -60,6 +60,72 @@ class Git_Pilot_Poller {
 		}
 	}
 
+	private static function remember( $id, array $commit ) {
+		Git_Pilot_Store::patch(
+			$id,
+			array(
+				'latest_sha'  => $commit['sha'],
+				'latest_msg'  => $commit['message'],
+				'latest_date' => $commit['date'],
+				'checked_at'  => time(),
+			)
+		);
+	}
+
+	/**
+	 * Newest commit on what the package tracks, re-checked when older than $max_age seconds.
+	 *
+	 * @return array Package with fresh latest_* fields (unchanged if the check failed).
+	 */
+	public static function refresh( array $pkg, $max_age = 900 ) {
+		if ( $pkg['checked_at'] && time() - $pkg['checked_at'] < $max_age ) {
+			return $pkg;
+		}
+		$provider = Git_Pilot_Provider::for_package( $pkg, true );
+		$ref      = Git_Pilot_Deployer::tracked_ref( $pkg, $provider );
+		$commit   = is_wp_error( $ref ) ? $ref : $provider->resolve( $ref );
+		if ( is_wp_error( $commit ) ) {
+			return $pkg;
+		}
+		self::remember( $pkg['id'], $commit );
+		return Git_Pilot_Store::get( $pkg['id'] );
+	}
+
+	/**
+	 * Is the installed copy the newest one? Returns [ state, label ]:
+	 * state = latest | update | unknown | missing.
+	 */
+	public static function status( array $pkg ) {
+		$inst = Git_Pilot_Deployer::installed( $pkg );
+		if ( ! $inst ) {
+			return array( 'missing', 'not installed' );
+		}
+		if ( '' === $pkg['latest_sha'] ) {
+			return array( 'unknown', 'not checked yet' );
+		}
+		if ( $pkg['deployed_sha'] ) {
+			if ( $pkg['deployed_sha'] === $pkg['latest_sha'] ) {
+				return array( 'latest', 'latest' );
+			}
+		} else {
+			// Installed by other means: compare version numbers.
+			$rv = Git_Pilot_Deployer::repo_version( $pkg, $pkg['latest_sha'] );
+			if ( is_string( $rv ) && '' !== $rv && '' !== $inst['version'] ) {
+				if ( version_compare( $rv, $inst['version'], '=' ) ) {
+					return array( 'latest', 'latest (same version as repository)' );
+				}
+				if ( version_compare( $rv, $inst['version'], '<' ) ) {
+					return array( 'latest', 'installed is newer than repository (' . $rv . ')' );
+				}
+			}
+		}
+		$rv    = Git_Pilot_Deployer::repo_version( $pkg, $pkg['latest_sha'] );
+		$label = is_string( $rv ) && '' !== $rv && $rv !== $inst['version']
+			? 'update available: ' . $rv . ' (' . substr( $pkg['latest_sha'], 0, 7 ) . ')'
+			: 'update available: newer commit ' . substr( $pkg['latest_sha'], 0, 7 );
+		return array( 'update', $label );
+	}
+
 	/** @return array|WP_Error|null Newest commit if newer than deployed, null if up to date. */
 	public static function check( array $pkg, $trigger = 'poll' ) {
 		$provider = Git_Pilot_Provider::for_package( $pkg, true );
@@ -72,6 +138,7 @@ class Git_Pilot_Poller {
 			Git_Pilot_Store::patch( $pkg['id'], array( 'last_error' => $commit->get_error_message() ) );
 			return $commit;
 		}
+		self::remember( $pkg['id'], $commit );
 		if ( $commit['sha'] === $pkg['deployed_sha'] ) {
 			return null;
 		}

@@ -14,7 +14,7 @@ class Git_Pilot_Admin {
 
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
-		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check' );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all' );
 		foreach ( $actions as $a ) {
 			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
 		}
@@ -182,6 +182,7 @@ class Git_Pilot_Admin {
 		if ( is_wp_error( $res ) ) {
 			self::back( 'Deploy failed: ' . $res->get_error_message(), 'error', array( 'view' => 'versions', 'id' => $id ) );
 		}
+		$res['message'] .= '' !== $res['version'] ? ' — version ' . $res['version'] : '';
 		Git_Pilot_Store::patch( $id, array( 'pinned' => $pin ? $res['sha'] : '' ) );
 		self::back(
 			sprintf( 'Deployed %s (%s)%s.', substr( $res['sha'], 0, 7 ), esc_html( $res['message'] ), $pin ? ' and pinned: auto-pull will wait until you unpin' : '' ),
@@ -227,6 +228,19 @@ class Git_Pilot_Admin {
 			self::back( $res->get_error_message(), 'error' );
 		}
 		self::back( null === $res ? 'Up to date.' : sprintf( 'Update available: %s %s', $res['short'], $res['message'] ), null === $res ? 'success' : 'warning' );
+	}
+
+	public static function action_check_all() {
+		self::guard( 'check_all' );
+		$n = 0;
+		foreach ( Git_Pilot_Store::all() as $pkg ) {
+			$pkg['checked_at'] = 0;
+			$fresh             = Git_Pilot_Poller::refresh( $pkg );
+			if ( 'update' === Git_Pilot_Poller::status( $fresh )[0] ) {
+				++$n;
+			}
+		}
+		self::back( 0 === $n ? 'Everything is on the latest version.' : sprintf( '%d package(s) have an update available.', $n ), 0 === $n ? 'success' : 'warning' );
 	}
 
 	public static function action_new_secret() {
@@ -434,7 +448,7 @@ class Git_Pilot_Admin {
 			.git-pilot .gp-env{display:inline-block;padding:2px 10px;border-radius:12px;font-weight:600;text-transform:uppercase;font-size:11px;background:#dcdcde;vertical-align:middle}
 			.git-pilot .gp-env-production{background:#d63638;color:#fff}.git-pilot .gp-env-staging{background:#dba617;color:#000}.git-pilot .gp-env-development,.git-pilot .gp-env-local{background:#00a32a;color:#fff}
 			.git-pilot code.gp-sha{font-size:12px}.git-pilot .gp-badge{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;background:#f0f0f1;margin-left:4px}
-			.git-pilot .gp-pinned{background:#2271b1;color:#fff}.git-pilot .gp-pending{background:#dba617}.git-pilot .gp-err{color:#b32d2e}
+			.git-pilot .gp-pinned{background:#2271b1;color:#fff}.git-pilot .gp-ok{background:#00a32a;color:#fff}.git-pilot .gp-pending{background:#dba617}.git-pilot .gp-err{color:#b32d2e}
 			.git-pilot .gp-hook{font-family:monospace;width:100%;max-width:640px}.git-pilot .gp-box{background:#fff;border:1px solid #c3c4c7;padding:12px 16px;margin:16px 0;max-width:1100px}
 			.git-pilot .gp-current{background:#edfaef}.git-pilot table.widefat td{vertical-align:middle}.git-pilot .gp-inline{display:inline}
 		</style>
@@ -447,7 +461,9 @@ class Git_Pilot_Admin {
 			printf( '<div class="gp-box"><h2>No packages yet</h2><p>Link a plugin or theme to a Git repository. Public repositories need no login; private ones need an access token or the GitHub code sign-in (Settings).</p><p><a class="button button-primary" href="%s">Add package</a></p></div>', esc_url( self::url( array( 'view' => 'edit' ) ) ) );
 			return;
 		}
-		echo '<table class="widefat striped" style="margin-top:16px"><thead><tr><th>Package</th><th>Repository</th><th>Tracks</th><th>Deployed</th><th>Auto-pull</th><th>Actions</th></tr></thead><tbody>';
+		$refreshed = 0;
+		printf( '<p style="margin-top:12px"><a class="button" href="%s">Check all for updates now</a></p>', esc_url( self::action_url( 'check_all' ) ) );
+		echo '<table class="widefat striped" style="margin-top:16px"><thead><tr><th>Package</th><th>Repository</th><th>Tracks</th><th>Installed version</th><th>Deployed</th><th>Auto-pull</th><th>Actions</th></tr></thead><tbody>';
 		foreach ( $all as $p ) {
 			$prov = Git_Pilot_Provider::for_package( $p );
 			echo '<tr><td><strong>' . esc_html( $p['slug'] ) . '</strong> <span class="gp-badge">' . esc_html( $p['type'] ) . '</span>';
@@ -462,6 +478,12 @@ class Git_Pilot_Admin {
 			}
 			echo '</td><td><a href="' . esc_url( $prov->web_url() ) . '" target="_blank" rel="noopener">' . esc_html( $p['repo'] ) . '</a><br><small>' . esc_html( Git_Pilot_Provider::labels()[ $p['provider'] ] . ( $p['subdir'] ? ' · /' . $p['subdir'] : '' ) ) . '</small></td>';
 			echo '<td>' . esc_html( 'tag' === $p['track'] ? 'newest tag' : Git_Pilot_Store::branch_for( $p ) ) . '</td><td>';
+			if ( $refreshed < 5 && ( ! $p['checked_at'] || time() - $p['checked_at'] > 900 ) ) {
+				$p = Git_Pilot_Poller::refresh( $p ); // A few live checks per page view; the rest come from the scheduled check.
+				++$refreshed;
+			}
+			self::version_cell( $p );
+			echo '</td><td>';
 			if ( $p['deployed_sha'] ) {
 				printf( '<a href="%s" target="_blank" rel="noopener"><code class="gp-sha">%s</code></a> %s<br><small>%s ago</small>', esc_url( $prov->commit_url( $p['deployed_sha'] ) ), esc_html( substr( $p['deployed_sha'], 0, 7 ) ), esc_html( wp_trim_words( $p['deployed_msg'], 8 ) ), esc_html( human_time_diff( $p['deployed_at'] ) ) );
 			} else {
@@ -478,6 +500,36 @@ class Git_Pilot_Admin {
 			echo '</td></tr>';
 		}
 		echo '</tbody></table>';
+	}
+
+	/** "1.7.2 · updated 20 Dec 2026 · latest" block. */
+	private static function version_cell( array $p ) {
+		$inst = Git_Pilot_Deployer::installed( $p );
+		if ( ! $inst ) {
+			echo '<em>not installed</em>';
+			return;
+		}
+		echo '<strong>' . esc_html( '' !== $inst['version'] ? $inst['version'] : '(no version)' ) . '</strong>';
+		if ( $p['deployed_at'] ) {
+			$when = wp_date( get_option( 'date_format' ) . ' H:i', $p['deployed_at'] );
+		} else {
+			$mtime = @filemtime( Git_Pilot_Deployer::target_dir( $p ) . '/' . $inst['file'] ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$when  = $mtime ? wp_date( get_option( 'date_format' ), $mtime ) . ' (file date)' : '';
+		}
+		if ( $when ) {
+			echo '<br><small>updated ' . esc_html( $when ) . '</small>';
+		}
+		list( $state, $label ) = Git_Pilot_Poller::status( $p );
+		$class = array(
+			'latest'  => 'gp-ok',
+			'update'  => 'gp-pending',
+			'unknown' => '',
+			'missing' => '',
+		);
+		echo '<br><span class="gp-badge ' . esc_attr( $class[ $state ] ) . '">' . esc_html( $label ) . '</span>';
+		if ( $p['checked_at'] ) {
+			echo ' <small title="last checked">' . esc_html( human_time_diff( $p['checked_at'] ) ) . ' ago</small>';
+		}
 	}
 
 	private static function screen_edit( $id ) {
@@ -648,6 +700,27 @@ class Git_Pilot_Admin {
 		} else {
 			echo '<p>Not deployed yet.';
 		}
+		echo '</p><p>';
+		$p = Git_Pilot_Poller::refresh( $p, 60 );
+		list( , $status_label ) = Git_Pilot_Poller::status( $p );
+		$updated = $p['deployed_at'] ? wp_date( get_option( 'date_format' ) . ' H:i', $p['deployed_at'] ) : '';
+		$inst = Git_Pilot_Deployer::installed( $p );
+		printf( 'Installed version: <strong>%s</strong>', esc_html( $inst ? ( '' !== $inst['version'] ? $inst['version'] : '(no version header)' ) : 'not installed' ) );
+		$track_ref = Git_Pilot_Deployer::tracked_ref( $p, $prov );
+		if ( ! is_wp_error( $track_ref ) ) {
+			$rv = Git_Pilot_Deployer::repo_version( $p, $track_ref );
+			if ( is_string( $rv ) && '' !== $rv ) {
+				$newer = $inst && '' !== $inst['version'] && version_compare( $rv, $inst['version'], '>' );
+				printf( ' &nbsp;·&nbsp; In repository (%s): <strong>%s</strong>%s', esc_html( $track_ref ), esc_html( $rv ), $newer ? ' <span class="gp-badge gp-pending">newer</span>' : '' );
+			}
+		}
+		if ( $p['pending_sha'] ) {
+			$pv = Git_Pilot_Deployer::repo_version( $p, $p['pending_sha'] );
+			if ( is_string( $pv ) && '' !== $pv ) {
+				printf( ' &nbsp;·&nbsp; Waiting update: <strong>%s</strong>', esc_html( $pv ) );
+			}
+		}
+		printf( ' &nbsp;·&nbsp; %s%s', $updated ? 'updated ' . esc_html( $updated ) . ' &nbsp;·&nbsp; ' : '', '<span class="gp-badge ' . ( 0 === strpos( $status_label, 'latest' ) ? 'gp-ok' : 'gp-pending' ) . '">' . esc_html( $status_label ) . '</span>' );
 		if ( $p['pinned'] ) {
 			printf( ' <span class="gp-badge gp-pinned">pinned</span> <a href="%s">unpin</a>', esc_url( self::action_url( 'unpin', array( 'id' => $id ) ) ) );
 		} elseif ( $p['deployed_sha'] ) {

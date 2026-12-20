@@ -87,6 +87,7 @@ class Git_Pilot_Deployer {
 				'pending_ref'  => $result['sha'] === $pkg['pending_sha'] ? '' : $pkg['pending_ref'],
 				'pending_msg'  => $result['sha'] === $pkg['pending_sha'] ? '' : $pkg['pending_msg'],
 				'last_error'   => '',
+				'checked_at'   => 0, // Re-check "is it the latest" on next view.
 			)
 		);
 		Git_Pilot_Log::add(
@@ -163,6 +164,7 @@ class Git_Pilot_Deployer {
 
 		$target     = self::target_dir( $pkg );
 		$had_before = is_dir( $target );
+		$old_ver    = self::installed_version( $pkg );
 		$backup     = '';
 		if ( $had_before ) {
 			$backup = self::backup_path( $pkg, $pkg['deployed_sha'] );
@@ -185,12 +187,21 @@ class Git_Pilot_Deployer {
 		self::prune_backups( $pkg );
 		self::after_deploy( $pkg, $had_before );
 
+		$new_ver = self::installed_version( $pkg );
+		if ( ! $had_before ) {
+			$detail = 'Installed' . ( '' !== $new_ver ? ' version ' . $new_ver : '' ) . '.';
+		} elseif ( $old_ver !== $new_ver ) {
+			$detail = sprintf( 'Updated version %s → %s; previous version kept as backup.', '' !== $old_ver ? $old_ver : '?', '' !== $new_ver ? $new_ver : '?' );
+		} else {
+			$detail = 'Updated' . ( '' !== $new_ver ? ' (version ' . $new_ver . ' unchanged)' : '' ) . '; previous version kept as backup.';
+		}
 		return array(
 			'sha'     => $commit['sha'],
 			'ref'     => $ref,
 			'message' => $commit['message'],
 			'author'  => $commit['author'],
-			'detail'  => $had_before ? 'Updated; previous version kept as backup.' : 'Installed.',
+			'version' => $new_ver,
+			'detail'  => $detail,
 		);
 	}
 
@@ -219,6 +230,69 @@ class Git_Pilot_Deployer {
 			}
 		}
 		return $root;
+	}
+
+	/**
+	 * What is installed in the package's folder right now, read from its own header.
+	 *
+	 * @return array|null [ name, version, file ] or null when the folder has no plugin/theme.
+	 */
+	public static function installed( array $pkg ) {
+		$dir = self::target_dir( $pkg );
+		if ( ! is_dir( $dir ) ) {
+			return null;
+		}
+		if ( 'theme' === $pkg['type'] ) {
+			if ( ! file_exists( $dir . '/style.css' ) ) {
+				return null;
+			}
+			$data = get_file_data( $dir . '/style.css', array( 'name' => 'Theme Name', 'version' => 'Version' ) );
+			return '' === $data['name'] ? null : $data + array( 'file' => 'style.css' );
+		}
+		$files = (array) glob( $dir . '/*.php' );
+		$guess = $dir . '/' . $pkg['slug'] . '.php';
+		usort(
+			$files,
+			static function ( $a, $b ) use ( $guess ) {
+				return ( $b === $guess ) - ( $a === $guess );
+			}
+		);
+		foreach ( $files as $file ) {
+			$data = get_file_data( $file, array( 'name' => 'Plugin Name', 'version' => 'Version' ) );
+			if ( '' !== $data['name'] ) {
+				return $data + array( 'file' => basename( $file ) );
+			}
+		}
+		return null;
+	}
+
+	/** Installed version number, '' when unknown or not installed. */
+	public static function installed_version( array $pkg ) {
+		$info = self::installed( $pkg );
+		return $info ? (string) $info['version'] : '';
+	}
+
+	/**
+	 * Version number written in the repository at a ref (branch, tag or SHA). Cached 15 minutes.
+	 *
+	 * @return string|WP_Error
+	 */
+	public static function repo_version( array $pkg, $ref ) {
+		$key    = 'git_pilot_rv_' . md5( $pkg['id'] . '|' . $pkg['type'] . '|' . $pkg['subdir'] . '|' . $ref );
+		$cached = get_site_transient( $key );
+		if ( is_string( $cached ) ) {
+			return $cached;
+		}
+		$info   = self::installed( $pkg );
+		$main   = 'theme' === $pkg['type'] ? 'style.css' : ( $info ? $info['file'] : $pkg['slug'] . '.php' );
+		$prefix = '' === $pkg['subdir'] ? '' : trim( $pkg['subdir'], '/' ) . '/';
+		$text   = Git_Pilot_Provider::for_package( $pkg, true )->file( $prefix . $main, $ref );
+		if ( is_wp_error( $text ) ) {
+			return $text;
+		}
+		$version = self::header_value( $text, 'Version' );
+		set_site_transient( $key, $version, 15 * MINUTE_IN_SECONDS );
+		return $version;
 	}
 
 	/** Read one WordPress file header (e.g. "Plugin Name") from file text. */
@@ -364,6 +438,7 @@ class Git_Pilot_Deployer {
 				'deployed_ref' => 'backup ' . $name,
 				'deployed_msg' => 'Restored from local backup',
 				'deployed_at'  => time(),
+				'checked_at'   => 0,
 				'pending_sha'  => $sha && $sha === $pkg['pending_sha'] ? '' : $pkg['pending_sha'],
 			)
 		);

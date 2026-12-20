@@ -3,7 +3,7 @@
  * Plugin Name:       Git Pilot
  * Plugin URI:        https://github.com/kangarooo/git-pilot
  * Description:       Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea/Forgejo. Public repos need no login, private repos use a token or a "connect with code" sign-in. Auto-pull on push (signed webhooks + polling fallback), pick any commit, tag or branch, pin versions, one-click rollback and staging/production branch mapping. Free, no paid tier.
- * Version:           1.3.0
+ * Version:           1.4.0
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            Git Pilot contributors
@@ -15,7 +15,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'GIT_PILOT_VERSION', '1.3.0' );
+define( 'GIT_PILOT_VERSION', '1.4.0' );
 define( 'GIT_PILOT_FILE', __FILE__ );
 define( 'GIT_PILOT_DIR', plugin_dir_path( __FILE__ ) );
 
