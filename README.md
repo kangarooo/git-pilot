@@ -13,7 +13,7 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 | **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). GitHub can also be connected with a **code**: the site shows a short code, you type it at github.com/login/device. No callback URL, so it works on localhost and firewalled staging |
 | **Auto-pull on push** | Per-package webhook URL + secret. Signatures verified (GitHub/Gitea/Forgejo/Bitbucket HMAC-SHA256, GitLab token). Only pushes to the tracked branch (or tags) deploy |
 | **Polling fallback** | Cron checks for new commits every 5/15/60 min for sites the git host can't reach |
-| **Choose the version** | Versions screen lists commits, tags and branches; deploy any of them, or type any SHA/tag/branch |
+| **Choose the version** | **List branches / Show commits / List tags** buttons right on the Add/Edit form (work before saving; click a branch to use it), and Commits / Branches / Tags buttons on every package. Deploy any of them, or type any SHA/tag/branch |
 | **Pin** | Keep a package on one commit; new pushes are recorded as “update waiting” instead of deployed |
 | **Approve mode** | For production: pushes wait for a click (optionally emailed) |
 | **Rollback** | Deploy an older commit, or restore a local backup instantly (last N versions kept on the server — works even if the git host is down) |

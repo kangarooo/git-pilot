@@ -20,6 +20,7 @@ class Git_Pilot_Admin {
 		}
 		add_action( 'wp_ajax_git_pilot_device_start', array( __CLASS__, 'ajax_device_start' ) );
 		add_action( 'wp_ajax_git_pilot_device_poll', array( __CLASS__, 'ajax_device_poll' ) );
+		add_action( 'wp_ajax_git_pilot_browse', array( __CLASS__, 'ajax_browse' ) );
 	}
 
 	public static function cap() {
@@ -330,6 +331,46 @@ class Git_Pilot_Admin {
 		is_wp_error( $res ) ? wp_send_json_error( $res->get_error_message() ) : wp_send_json_success( $res );
 	}
 
+	/**
+	 * List branches, tags or commits of a repository straight from the form, before or after saving.
+	 * Uses the token typed in the form, else the package's saved token, else the account token for the host.
+	 */
+	public static function ajax_browse() {
+		check_ajax_referer( 'git_pilot_browse' );
+		if ( ! current_user_can( self::cap() ) ) {
+			wp_send_json_error( 'forbidden', 403 );
+		}
+		$url = sanitize_text_field( wp_unslash( isset( $_POST['repo_url'] ) ? $_POST['repo_url'] : '' ) );
+		if ( '' === trim( $url ) ) {
+			wp_send_json_error( 'Enter the repository URL first.' );
+		}
+		$pkg   = array_merge( Git_Pilot_Store::package_defaults(), Git_Pilot_Provider::parse_url( $url, sanitize_key( wp_unslash( isset( $_POST['provider'] ) ? $_POST['provider'] : 'github' ) ) ) );
+		$saved = Git_Pilot_Store::get( sanitize_key( wp_unslash( isset( $_POST['id'] ) ? $_POST['id'] : '' ) ) );
+		$typed = trim( (string) wp_unslash( isset( $_POST['token'] ) ? $_POST['token'] : '' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		if ( '' !== $typed ) {
+			$pkg['token'] = Git_Pilot_Crypto::encrypt( $typed );
+		} elseif ( $saved && $saved['repo'] === $pkg['repo'] ) {
+			$pkg['token'] = $saved['token'];
+		}
+		$prov = Git_Pilot_Provider::for_package( $pkg, true );
+		$kind = sanitize_key( wp_unslash( isset( $_POST['kind'] ) ? $_POST['kind'] : 'branches' ) );
+		if ( 'commits' === $kind ) {
+			$branch = preg_replace( '#[^A-Za-z0-9._/\-]#', '', (string) wp_unslash( isset( $_POST['branch'] ) ? $_POST['branch'] : '' ) );
+			$list   = $prov->commits( '' !== $branch ? $branch : 'main', 25 );
+		} else {
+			$list = $prov->refs( 'tags' === $kind ? 'tags' : 'branches', 100 );
+		}
+		if ( is_wp_error( $list ) ) {
+			wp_send_json_error( $list->get_error_message() );
+		}
+		wp_send_json_success(
+			array(
+				'items'    => $list,
+				'deployed' => $saved ? $saved['deployed_sha'] : '',
+			)
+		);
+	}
+
 	public static function ajax_device_poll() {
 		check_ajax_referer( 'git_pilot_device' );
 		if ( ! current_user_can( self::cap() ) ) {
@@ -429,7 +470,9 @@ class Git_Pilot_Admin {
 			$modes = array( 'auto' => 'on push', 'approve' => 'needs approval', 'off' => 'off' );
 			echo '</td><td>' . esc_html( $modes[ $p['mode'] ] ) . ( $p['poll'] ? '<br><small>+ polling</small>' : '' ) . '</td><td>';
 			printf( '<a class="button button-primary" href="%s">Deploy latest</a> ', esc_url( self::action_url( 'deploy', array( 'id' => $p['id'] ) ) ) );
-			printf( '<a class="button" href="%s">Versions</a> ', esc_url( self::url( array( 'view' => 'versions', 'id' => $p['id'] ) ) ) );
+			printf( '<a class="button" href="%s">Commits</a> ', esc_url( self::url( array( 'view' => 'versions', 'id' => $p['id'], 'tab' => 'commits' ) ) ) );
+			printf( '<a class="button" href="%s">Branches</a> ', esc_url( self::url( array( 'view' => 'versions', 'id' => $p['id'], 'tab' => 'branches' ) ) ) );
+			printf( '<a class="button" href="%s">Tags</a> ', esc_url( self::url( array( 'view' => 'versions', 'id' => $p['id'], 'tab' => 'tags' ) ) ) );
 			printf( '<a class="button" href="%s">Check</a> ', esc_url( self::action_url( 'check', array( 'id' => $p['id'] ) ) ) );
 			printf( '<a class="button" href="%s">Edit</a>', esc_url( self::url( array( 'view' => 'edit', 'id' => $p['id'] ) ) ) );
 			echo '</td></tr>';
@@ -451,7 +494,7 @@ class Git_Pilot_Admin {
 				<tr><th><label for="gp-url">Repository URL</label></th><td>
 					<input id="gp-url" name="pkg[repo_url]" type="text" class="regular-text code" required value="<?php echo esc_attr( $repo ); ?>" placeholder="https://github.com/owner/my-plugin">
 					<p class="description">GitHub, GitLab, Bitbucket, Gitea, Forgejo or Codeberg, including self-hosted servers. Paste the address from your browser.</p>
-					<p><label>Host type for self-hosted URLs: <select name="pkg[provider]">
+					<p><label>Host type for self-hosted URLs: <select id="gp-provider" name="pkg[provider]">
 					<?php foreach ( Git_Pilot_Provider::labels() as $k => $l ) : ?>
 						<option value="<?php echo esc_attr( $k ); ?>" <?php selected( $p['provider'], $k ); ?>><?php echo esc_html( $l ); ?></option>
 					<?php endforeach; ?>
@@ -473,8 +516,16 @@ class Git_Pilot_Admin {
 				</td></tr>
 				<tr><th>Deploy from</th><td>
 					<label><input type="radio" name="pkg[track]" value="branch" <?php checked( $p['track'], 'branch' ); ?>> Branch</label>
-					<input name="pkg[branch]" type="text" class="code" value="<?php echo esc_attr( $p['branch'] ); ?>"> &nbsp;
+					<input id="gp-branch" name="pkg[branch]" type="text" class="code" value="<?php echo esc_attr( $p['branch'] ); ?>"> &nbsp;
 					<label><input type="radio" name="pkg[track]" value="tag" <?php checked( $p['track'], 'tag' ); ?>> Newest tag / release</label>
+					<p>
+						<button type="button" class="button gp-browse" data-kind="branches">List branches</button>
+						<button type="button" class="button gp-browse" data-kind="commits">Show commits</button>
+						<button type="button" class="button gp-browse" data-kind="tags">List tags</button>
+						<span id="gp-browse-status" class="description"></span>
+					</p>
+					<div id="gp-browse-out"></div>
+					<p class="description">Click a branch to use it and see its commits.<?php echo $isnew ? ' Works before saving; private repositories need the token above.' : ' Deploy buttons appear for this package.'; ?></p>
 				</td></tr>
 				<tr><th>Branch per environment</th><td>
 					<?php
@@ -505,6 +556,7 @@ class Git_Pilot_Admin {
 			</table>
 			<?php submit_button( $isnew ? 'Add package' : 'Save changes' ); ?>
 		</form>
+		<?php self::browse_script( $p['id'] ); ?>
 		<?php
 		if ( ! $isnew ) {
 			self::webhook_help( $p );
@@ -513,6 +565,48 @@ class Git_Pilot_Admin {
 				esc_url( self::action_url( 'delete', array( 'id' => $p['id'] ) ) )
 			);
 		}
+	}
+
+	private static function browse_script( $id ) {
+		$deploy = $id ? wp_nonce_url( add_query_arg( array( 'action' => 'git_pilot_deploy', 'id' => $id ), admin_url( 'admin-post.php' ) ), 'git_pilot_deploy' ) : '';
+		?>
+		<script>
+		(function(){
+			var out=document.getElementById('gp-browse-out'),status=document.getElementById('gp-browse-status'),branch=document.getElementById('gp-branch');
+			var deployUrl=<?php echo wp_json_encode( $deploy ); ?>;
+			function esc(t){var d=document.createElement('div');d.textContent=t==null?'':String(t);return d.innerHTML;}
+			function ago(d){if(!d)return '';var s=(Date.now()-new Date(d))/1000;if(s<3600)return Math.max(1,Math.round(s/60))+' min ago';if(s<86400)return Math.round(s/3600)+' h ago';return Math.round(s/86400)+' days ago';}
+			function deployLinks(ref){if(!deployUrl)return '';var u=deployUrl+'&ref='+encodeURIComponent(ref);return '<a class="button button-small" href="'+u+'">Deploy</a> <a class="button button-small" href="'+u+'&pin=1">Deploy &amp; pin</a>';}
+			function load(kind){
+				var f=new FormData();
+				f.append('action','git_pilot_browse');f.append('_ajax_nonce',<?php echo wp_json_encode( wp_create_nonce( 'git_pilot_browse' ) ); ?>);
+				f.append('id',<?php echo wp_json_encode( $id ); ?>);f.append('kind',kind);
+				f.append('repo_url',document.getElementById('gp-url').value);
+				f.append('provider',document.getElementById('gp-provider').value);
+				f.append('token',(document.getElementById('gp-token')||{}).value||'');
+				f.append('branch',branch.value);
+				status.textContent='Loading…';
+				fetch(ajaxurl,{method:'POST',body:f,credentials:'same-origin'}).then(function(r){return r.json();}).then(function(r){
+					if(!r.success){status.textContent='';out.innerHTML='<div class="notice notice-error inline"><p>'+esc(r.data)+'</p></div>';return;}
+					var items=r.data.items,dep=r.data.deployed,h='';
+					status.textContent=items.length+' '+kind+(kind==='commits'?' on '+branch.value:'');
+					if(kind==='commits'){
+						h='<table class="widefat striped" style="max-width:1000px"><thead><tr><th>Commit</th><th>Message</th><th>Author</th><th>When</th><th></th></tr></thead><tbody>';
+						items.forEach(function(c){var cur=dep&&c.sha===dep;h+='<tr'+(cur?' class="gp-current"':'')+'><td><a target="_blank" rel="noopener" href="'+esc(c.url)+'"><code>'+esc(c.short)+'</code></a></td><td>'+esc(c.message)+(cur?' <span class="gp-badge">running</span>':'')+'</td><td>'+esc(c.author)+'</td><td>'+esc(ago(c.date))+'</td><td>'+(cur?'':deployLinks(c.sha))+'</td></tr>';});
+						h+='</tbody></table>';
+					}else{
+						h='<table class="widefat striped" style="max-width:1000px"><thead><tr><th>'+(kind==='tags'?'Tag':'Branch')+'</th><th>Commit</th><th></th></tr></thead><tbody>';
+						items.forEach(function(b){var cur=dep&&b.sha===dep;h+='<tr'+(cur?' class="gp-current"':'')+'><td><strong>'+esc(b.name)+'</strong>'+(b.name===branch.value&&kind==='branches'?' <span class="gp-badge">selected</span>':'')+(cur?' <span class="gp-badge">running</span>':'')+'</td><td><code>'+esc((b.sha||'').substr(0,7))+'</code></td><td>'+(kind==='branches'?'<button type="button" class="button button-small gp-use" data-b="'+esc(b.name)+'">Use &amp; show commits</button> ':'')+deployLinks(b.name)+'</td></tr>';});
+						h+='</tbody></table>';
+					}
+					out.innerHTML=h;
+				}).catch(function(e){status.textContent='';out.textContent=String(e);});
+			}
+			document.querySelectorAll('.gp-browse').forEach(function(b){b.addEventListener('click',function(){load(b.getAttribute('data-kind'));});});
+			out.addEventListener('click',function(e){var t=e.target.closest('.gp-use');if(!t)return;branch.value=t.getAttribute('data-b');var r=document.querySelector('input[name="pkg[track]"][value="branch"]');if(r)r.checked=true;load('commits');});
+		})();
+		</script>
+		<?php
 	}
 
 	private static function webhook_help( array $p ) {
