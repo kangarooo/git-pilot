@@ -20,6 +20,7 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 | **Safe swap** | Download → unzip → validate plugin/theme header → move old version to backup → move new in. On failure the old version is put back |
 | **Staging / production** | Site environment (from `WP_ENVIRONMENT_TYPE`) + branch per environment, e.g. staging follows `develop`, production follows `main`. Export/import package lists between sites (tokens excluded) |
 | **Tags / releases** | Track the newest tag instead of a branch |
+| **Theme or plugin? Detected** | Reads the repository: `style.css` with “Theme Name” = theme, PHP file with “Plugin Name” = plugin. If the root is neither, it looks one folder down and fills in “Folder in repository”. Repos that are neither are refused before anything on the site changes |
 | **Monorepos** | Deploy a sub-folder of a repository |
 | **After deploy** | Clears OPcache, object cache and common page caches (WP Rocket, W3TC, Super Cache, LiteSpeed, SiteGround, Fastest Cache, Autoptimize, Breeze, Cache Enabler) |
 | **Log & email** | Deploy log with commit, trigger, user, duration; email on failure / waiting update / every deploy |
@@ -40,7 +41,7 @@ Git Pilot updates itself once you add any access token (or choose *Always* under
 
 ## Quick start
 
-1. **Git Pilot → Add package**, paste the repository URL (e.g. `https://github.com/you/my-plugin`), choose plugin or theme, branch.
+1. **Git Pilot → Add package**, paste the repository URL (e.g. `https://github.com/you/my-plugin`) and the branch. Theme or plugin is detected for you.
 2. Private repo? Paste a token (GitHub fine-grained token with *Contents: read*; GitLab `read_api`; Bitbucket access token or `user:app_password`; Gitea token) — or connect GitHub once in **Settings** with a code.
 3. **Deploy latest**.
 4. Copy the webhook URL + secret from the package's Edit screen into your repository's webhook settings. From now on every push deploys.

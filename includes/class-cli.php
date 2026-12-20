@@ -50,7 +50,7 @@ class Git_Pilot_CLI {
 	 * : Repository URL, e.g. https://github.com/owner/plugin
 	 *
 	 * [--type=<type>]
-	 * : plugin or theme. Default plugin.
+	 * : plugin, theme or auto. Default auto (detected from the repository).
 	 *
 	 * [--slug=<folder>]
 	 * : Folder name. Default: repository name.
@@ -76,7 +76,7 @@ class Git_Pilot_CLI {
 	public function add( $args, $assoc ) {
 		$in = array(
 			'repo_url' => $args[0],
-			'type'     => isset( $assoc['type'] ) ? $assoc['type'] : 'plugin',
+			'type'     => isset( $assoc['type'] ) ? $assoc['type'] : 'auto',
 			'slug'     => isset( $assoc['slug'] ) ? $assoc['slug'] : '',
 			'branch'   => isset( $assoc['branch'] ) ? $assoc['branch'] : 'main',
 			'subdir'   => isset( $assoc['subdir'] ) ? $assoc['subdir'] : '',
@@ -84,15 +84,22 @@ class Git_Pilot_CLI {
 			'track'    => isset( $assoc['tags'] ) ? 'tag' : 'branch',
 			'poll'     => 1,
 		);
-		$pkg = Git_Pilot_Admin::sanitize_package( $in );
+		$pkg = array_merge( Git_Pilot_Store::package_defaults(), Git_Pilot_Admin::sanitize_package( $in ) );
 		if ( ! empty( $assoc['token'] ) ) {
 			$pkg['token'] = Git_Pilot_Crypto::encrypt( $assoc['token'] );
+		}
+		$auto = 'auto' === $pkg['type'];
+		$note = Git_Pilot_Admin::resolve_type( $pkg );
+		if ( '' !== $note ) {
+			WP_CLI::warning( trim( $note ) );
+		} elseif ( $auto ) {
+			WP_CLI::log( 'Detected: ' . $pkg['type'] );
 		}
 		$pkg = Git_Pilot_Store::save( $pkg );
 		if ( ! empty( $assoc['token'] ) ) {
 			Git_Pilot_Self_Update::token_added();
 		}
-		WP_CLI::success( sprintf( 'Linked %s as %s (id %s).', $pkg['repo'], $pkg['slug'], $pkg['id'] ) );
+		WP_CLI::success( sprintf( 'Linked %s as %s %s (id %s).', $pkg['repo'], $pkg['type'], $pkg['slug'], $pkg['id'] ) );
 		WP_CLI::log( 'Webhook URL: ' . Git_Pilot_Webhook::url( $pkg ) );
 		WP_CLI::log( 'Secret:      ' . $pkg['secret'] );
 		if ( isset( $assoc['deploy'] ) ) {

@@ -80,6 +80,9 @@ class Git_Pilot_Store {
 
 	public static function save( array $pkg ) {
 		$pkg = array_merge( self::package_defaults(), $pkg );
+		if ( 'auto' === $pkg['type'] ) {
+			Git_Pilot_Admin::resolve_type( $pkg );
+		}
 		if ( '' === $pkg['id'] ) {
 			$pkg['id'] = strtolower( wp_generate_password( 10, false, false ) );
 		}
@@ -150,6 +153,7 @@ class Git_Pilot_Store {
 				continue;
 			}
 			$clean = Git_Pilot_Admin::sanitize_package( $item );
+			Git_Pilot_Admin::resolve_type( $clean );
 			$key   = $clean['type'] . ':' . $clean['slug'];
 			if ( isset( $existing[ $key ] ) ) {
 				$clean = array_merge( $existing[ $key ], $clean );

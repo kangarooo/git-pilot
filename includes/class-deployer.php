@@ -145,6 +145,16 @@ class Git_Pilot_Deployer {
 			$fs->delete( $work, true );
 			return $source;
 		}
+		$found = self::detect_local( $source );
+		if ( '' !== $found && $found !== $pkg['type'] ) {
+			if ( '' === $pkg['deployed_sha'] && ! is_dir( self::target_dir( $pkg ) ) ) {
+				// First install and nothing in the way: trust what the repository contains.
+				$pkg = Git_Pilot_Store::patch( $pkg['id'], array( 'type' => $found ) );
+			} else {
+				$fs->delete( $work, true );
+				return new WP_Error( 'git_pilot_type', sprintf( 'This commit contains a %1$s, but the package is set up as a %2$s. Edit the package and choose "%1$s" (or "Detect automatically").', $found, $pkg['type'] ) );
+			}
+		}
 		$check = self::validate( $source, $pkg['type'] );
 		if ( is_wp_error( $check ) ) {
 			$fs->delete( $work, true );
@@ -209,6 +219,28 @@ class Git_Pilot_Deployer {
 			}
 		}
 		return $root;
+	}
+
+	/** Read one WordPress file header (e.g. "Plugin Name") from file text. */
+	public static function header_value( $text, $header ) {
+		$text = substr( (string) $text, 0, 8192 );
+		if ( preg_match( '/^(?:[ \t]*<\?php)?[ \t\/*#@]*' . preg_quote( $header, '/' ) . ':(.*)$/mi', $text, $m ) ) {
+			return trim( preg_replace( '/\s*(?:\*\/|\?>).*/', '', $m[1] ) );
+		}
+		return '';
+	}
+
+	/** What is in an unpacked folder: 'theme', 'plugin' or ''. */
+	public static function detect_local( $dir ) {
+		if ( file_exists( $dir . '/style.css' ) && self::header_value( file_get_contents( $dir . '/style.css', false, null, 0, 8192 ), 'Theme Name' ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
+			return 'theme';
+		}
+		foreach ( (array) glob( $dir . '/*.php' ) as $file ) {
+			if ( self::header_value( file_get_contents( $file, false, null, 0, 8192 ), 'Plugin Name' ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
+				return 'plugin';
+			}
+		}
+		return '';
 	}
 
 	private static function validate( $dir, $type ) {

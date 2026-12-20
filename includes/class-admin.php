@@ -64,7 +64,7 @@ class Git_Pilot_Admin {
 			$parsed = Git_Pilot_Provider::parse_url( sanitize_text_field( $in['repo_url'] ), isset( $in['provider'] ) ? $in['provider'] : 'github' );
 			$in     = array_merge( $in, $parsed );
 		}
-		$out['type']     = ( isset( $in['type'] ) && 'theme' === $in['type'] ) ? 'theme' : 'plugin';
+		$out['type']     = isset( $in['type'] ) && in_array( $in['type'], array( 'theme', 'plugin', 'auto' ), true ) ? $in['type'] : 'auto';
 		$out['provider'] = isset( $in['provider'], Git_Pilot_Provider::DEFAULT_HOSTS[ $in['provider'] ] ) ? $in['provider'] : 'github';
 		$out['host']     = isset( $in['host'] ) ? strtolower( preg_replace( '/[^A-Za-z0-9.\-:]/', '', $in['host'] ) ) : '';
 		$out['repo']     = isset( $in['repo'] ) ? trim( preg_replace( '#[^A-Za-z0-9._/\-]#', '', $in['repo'] ), '/' ) : '';
@@ -93,6 +93,33 @@ class Git_Pilot_Admin {
 		return $out;
 	}
 
+	/**
+	 * Replace type "auto" with what the repository really contains.
+	 * Returns a note for the user ('' when detection worked).
+	 */
+	public static function resolve_type( array &$pkg ) {
+		if ( 'auto' !== $pkg['type'] ) {
+			return '';
+		}
+		$prov = Git_Pilot_Provider::for_package( $pkg, true );
+		$ref  = 'tag' === $pkg['track'] ? $prov->latest_tag() : Git_Pilot_Store::branch_for( $pkg );
+		$found = is_wp_error( $ref ) ? $ref : $prov->detect_with_folder( $ref, $pkg['subdir'] );
+		if ( is_wp_error( $found ) ) {
+			$pkg['type'] = 'plugin';
+			return ' Type could not be detected (' . $found->get_error_message() . ') — saved as plugin for now; a deploy will refuse until the files are a real plugin or theme.';
+		}
+		$pkg['type'] = $found[0];
+		if ( $found[1] !== $pkg['subdir'] ) {
+			$was_default  = sanitize_key( basename( $pkg['repo'] ) ) === $pkg['slug'];
+			$pkg['subdir'] = $found[1];
+			if ( $was_default ) {
+				$pkg['slug'] = sanitize_key( basename( $found[1] ) ); // Name the folder after the sub-folder.
+			}
+			return ' Found it in the repository folder "' . $found[1] . '"; "Folder in repository" was set for you.';
+		}
+		return '';
+	}
+
 	/* ---------- actions ---------- */
 
 	public static function action_save() {
@@ -105,6 +132,7 @@ class Git_Pilot_Admin {
 		}
 		$existing = $id ? Git_Pilot_Store::get( $id ) : null;
 		$pkg      = $existing ? array_merge( $existing, $clean ) : $clean;
+		$pkg      = array_merge( Git_Pilot_Store::package_defaults(), $pkg );
 		$token    = isset( $input['token'] ) ? trim( $input['token'] ) : '';
 		if ( ! empty( $input['token_clear'] ) ) {
 			$pkg['token'] = '';
@@ -112,6 +140,7 @@ class Git_Pilot_Admin {
 			$pkg['token'] = Git_Pilot_Crypto::encrypt( $token );
 			$token_added  = true;
 		}
+		$type_note = self::resolve_type( $pkg );
 		foreach ( Git_Pilot_Store::all() as $other ) {
 			if ( $other['id'] !== $pkg['id'] && $other['type'] === $pkg['type'] && $other['slug'] === $pkg['slug'] ) {
 				self::back( 'Another package already deploys to that folder.', 'error', array( 'view' => 'edit', 'id' => $id ) );
@@ -124,14 +153,15 @@ class Git_Pilot_Admin {
 			Git_Pilot_Self_Update::token_added();
 		}
 		if ( is_wp_error( $probe ) ) {
-			self::back( 'Saved, but the repository could not be read: ' . $probe->get_error_message(), 'warning', array( 'view' => 'edit', 'id' => $pkg['id'] ) );
+			self::back( 'Saved, but the repository could not be read: ' . $probe->get_error_message() . $type_note, 'warning', array( 'view' => 'edit', 'id' => $pkg['id'] ) );
 		}
 		$exists = is_dir( Git_Pilot_Deployer::target_dir( $pkg ) );
+		$what   = sprintf( '%s "%s"', ucfirst( $pkg['type'] ), $pkg['slug'] ) . ( 'auto' === $clean['type'] && '' === $type_note ? ' (detected automatically)' : '' );
 		self::back(
-			$exists && ! $pkg['deployed_sha']
-				? sprintf( 'Saved. Folder "%s" already exists; the first deploy will replace it (a backup is kept). Latest commit: %s', $pkg['slug'], $probe['short'] . ' ' . $probe['message'] )
-				: sprintf( 'Saved. Latest commit on %s: %s %s', Git_Pilot_Store::branch_for( $pkg ), $probe['short'], $probe['message'] ),
-			'success',
+			( $exists && ! $pkg['deployed_sha']
+				? sprintf( 'Saved %s. That folder already exists; the first deploy will replace it (a backup is kept). Latest commit: %s', $what, $probe['short'] . ' ' . $probe['message'] )
+				: sprintf( 'Saved %s. Latest commit on %s: %s %s', $what, Git_Pilot_Store::branch_for( $pkg ), $probe['short'], $probe['message'] ) ) . $type_note,
+			'' === $type_note ? 'success' : 'warning',
 			array( 'view' => 'versions', 'id' => $pkg['id'] )
 		);
 	}
@@ -428,8 +458,10 @@ class Git_Pilot_Admin {
 					</select></label></p>
 				</td></tr>
 				<tr><th>Type</th><td>
-					<label><input type="radio" name="pkg[type]" value="plugin" <?php checked( $p['type'], 'plugin' ); ?>> Plugin</label> &nbsp;
-					<label><input type="radio" name="pkg[type]" value="theme" <?php checked( $p['type'], 'theme' ); ?>> Theme</label>
+					<label><input type="radio" name="pkg[type]" value="auto" <?php checked( $isnew ); ?>> Detect automatically</label> &nbsp;
+					<label><input type="radio" name="pkg[type]" value="plugin" <?php checked( ! $isnew && 'plugin' === $p['type'] ); ?>> Plugin</label> &nbsp;
+					<label><input type="radio" name="pkg[type]" value="theme" <?php checked( ! $isnew && 'theme' === $p['type'] ); ?>> Theme</label>
+					<p class="description">Detection looks for a <code>style.css</code> with “Theme Name” (theme) or a PHP file with “Plugin Name” (plugin).</p>
 				</td></tr>
 				<tr><th><label for="gp-slug">Folder name</label></th><td>
 					<input id="gp-slug" name="pkg[slug]" type="text" class="regular-text code" value="<?php echo esc_attr( $p['slug'] ); ?>" placeholder="defaults to the repository name">

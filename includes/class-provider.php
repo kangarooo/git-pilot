@@ -289,6 +289,165 @@ class Git_Pilot_Provider {
 		return $out;
 	}
 
+	/** Raw text of one file at a ref, or WP_Error. */
+	public function file( $path, $ref ) {
+		$path = ltrim( $path, '/' );
+		$enc  = implode( '/', array_map( 'rawurlencode', explode( '/', $path ) ) );
+		switch ( $this->provider ) {
+			case 'gitlab':
+				$url = $this->api_base() . '/repository/files/' . rawurlencode( $path ) . '/raw?ref=' . rawurlencode( $ref );
+				break;
+			case 'bitbucket':
+				$url = $this->api_base() . '/src/' . rawurlencode( $ref ) . '/' . $enc;
+				break;
+			case 'gitea':
+				$url = $this->api_base() . '/raw/' . $enc . '?ref=' . rawurlencode( $ref );
+				break;
+			default:
+				$url = $this->api_base() . '/contents/' . $enc . '?ref=' . rawurlencode( $ref );
+		}
+		$headers = $this->auth_headers();
+		if ( 'github' === $this->provider ) {
+			$headers['Accept'] = 'application/vnd.github.raw';
+		} else {
+			unset( $headers['Accept'] );
+		}
+		$res = wp_remote_get(
+			$url,
+			array(
+				'headers' => $headers,
+				'timeout' => 20,
+			)
+		);
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $res );
+		if ( 200 !== $code ) {
+			return new WP_Error( 'git_pilot_api', 'File not found: ' . $path, array( 'status' => $code ) );
+		}
+		return wp_remote_retrieve_body( $res );
+	}
+
+	/** File names (not folders) directly inside a folder at a ref, or WP_Error. */
+	public function files( $dir, $ref, $want_dirs = false ) {
+		$dir = trim( $dir, '/' );
+		$enc = implode( '/', array_map( 'rawurlencode', explode( '/', $dir ) ) );
+		switch ( $this->provider ) {
+			case 'gitlab':
+				$q = array( 'ref' => $ref, 'per_page' => '100' );
+				if ( '' !== $dir ) {
+					$q['path'] = $dir;
+				}
+				$list = $this->get( '/repository/tree', $q );
+				$type = $want_dirs ? 'tree' : 'blob';
+				break;
+			case 'bitbucket':
+				$list = $this->get( '/src/' . rawurlencode( $ref ) . '/' . ( '' !== $dir ? $enc . '/' : '' ), array( 'pagelen' => '100' ) );
+				$list = is_wp_error( $list ) ? $list : ( isset( $list['values'] ) ? $list['values'] : array() );
+				$type = $want_dirs ? 'commit_directory' : 'commit_file';
+				break;
+			default: // GitHub, Gitea.
+				$list = $this->get( '/contents' . ( '' !== $dir ? '/' . $enc : '' ), array( 'ref' => $ref ) );
+				$type = $want_dirs ? 'dir' : 'file';
+		}
+		if ( is_wp_error( $list ) ) {
+			return $list;
+		}
+		$out = array();
+		foreach ( $list as $item ) {
+			if ( isset( $item['type'] ) && $type === $item['type'] ) {
+				$out[] = basename( rtrim( isset( $item['name'] ) ? $item['name'] : $item['path'], '/' ) );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Look at the repository (or its sub-folder) and tell whether it is a theme or a plugin.
+	 * Returns 'theme', 'plugin' or WP_Error.
+	 */
+	public function detect_type( $ref, $subdir = '' ) {
+		$found = $this->detect_in( $ref, $subdir );
+		return is_array( $found ) ? $found[0] : $found;
+	}
+
+	/**
+	 * Like detect_type(), but when the folder itself is neither, look one level down
+	 * (repos that keep the plugin/theme in a sub-folder).
+	 *
+	 * @return array|WP_Error [ type, subdir ]
+	 */
+	public function detect_with_folder( $ref, $subdir = '' ) {
+		$found = $this->detect_in( $ref, $subdir );
+		if ( ! is_wp_error( $found ) || 'git_pilot_detect' !== $found->get_error_code() ) {
+			return $found;
+		}
+		$base = trim( $subdir, '/' );
+		$dirs = $this->files( $base, $ref, true );
+		if ( is_wp_error( $dirs ) ) {
+			return $found;
+		}
+		$skip = array( 'node_modules', 'vendor', 'tests', 'test', 'docs', 'assets', 'languages', 'src', 'build', 'dist', 'bin' );
+		$hits = array();
+		foreach ( array_slice( array_diff( $dirs, $skip ), 0, 10 ) as $d ) {
+			if ( '.' === $d[0] ) {
+				continue;
+			}
+			$path = ( '' !== $base ? $base . '/' : '' ) . $d;
+			$type = $this->detect_in( $ref, $path );
+			if ( is_array( $type ) ) {
+				$hits[] = $type;
+			}
+		}
+		if ( 1 === count( $hits ) ) {
+			return $hits[0];
+		}
+		if ( count( $hits ) > 1 ) {
+			$names = array();
+			foreach ( $hits as $h ) {
+				$names[] = $h[1] . ' (' . $h[0] . ')';
+			}
+			return new WP_Error( 'git_pilot_detect', 'This repository holds several plugins/themes: ' . implode( ', ', $names ) . '. Add one package per folder using "Folder in repository".' );
+		}
+		return $found;
+	}
+
+	/** @return array|WP_Error [ type, subdir ] */
+	private function detect_in( $ref, $subdir ) {
+		$subdir = trim( $subdir, '/' );
+		$prefix = '' === $subdir ? '' : $subdir . '/';
+		$files  = $this->files( $prefix, $ref );
+		if ( is_wp_error( $files ) ) {
+			return $files;
+		}
+		if ( in_array( 'style.css', $files, true ) ) {
+			$css = $this->file( $prefix . 'style.css', $ref );
+			if ( is_string( $css ) && Git_Pilot_Deployer::header_value( $css, 'Theme Name' ) ) {
+				return array( 'theme', $subdir );
+			}
+		}
+		$php = array_values( preg_grep( '/\.php$/i', $files ) );
+		// Check the file named like the folder first (my-plugin/my-plugin.php), then the rest.
+		$guess = basename( '' !== $prefix ? $prefix : $this->repo ) . '.php';
+		usort(
+			$php,
+			static function ( $a, $b ) use ( $guess ) {
+				return ( $b === $guess ) - ( $a === $guess );
+			}
+		);
+		foreach ( array_slice( $php, 0, 15 ) as $name ) {
+			$code = $this->file( $prefix . $name, $ref );
+			if ( is_string( $code ) && Git_Pilot_Deployer::header_value( $code, 'Plugin Name' ) ) {
+				return array( 'plugin', $subdir );
+			}
+		}
+		if ( in_array( 'theme.json', $files, true ) && in_array( 'style.css', $files, true ) ) {
+			return array( 'theme', $subdir );
+		}
+		return new WP_Error( 'git_pilot_detect', 'Could not tell whether this is a theme or a plugin: no style.css with "Theme Name" and no PHP file with "Plugin Name" at the top of ' . ( '' === $prefix ? 'the repository' : '"' . $prefix . '"' ) . '. Choose the type by hand, or set "Folder in repository".' );
+	}
+
 	/** Newest tag name (by API order, which is newest-first on every supported host), or WP_Error. */
 	public function latest_tag() {
 		$tags = $this->refs( 'tags', 20 );
