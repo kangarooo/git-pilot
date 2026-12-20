@@ -18,6 +18,9 @@ class Git_Pilot_Self_Update {
 	const BRANCH    = 'main';
 	const TRANSIENT = 'git_pilot_self_update';
 
+	/** @var bool Set while "Update now" runs, so the update is offered even with self-update off. */
+	private static $force = false;
+
 	public static function init() {
 		add_filter( 'pre_set_site_transient_update_plugins', array( __CLASS__, 'inject' ) );
 		add_filter( 'plugins_api', array( __CLASS__, 'details' ), 10, 3 );
@@ -46,6 +49,9 @@ class Git_Pilot_Self_Update {
 
 	/** when_token (default) | on | off. */
 	public static function enabled() {
+		if ( self::$force ) {
+			return true;
+		}
 		$mode = Git_Pilot_Store::settings()['self_update'];
 		if ( 'on' === $mode ) {
 			return true;
@@ -236,6 +242,73 @@ class Git_Pilot_Self_Update {
 		delete_site_transient( 'update_plugins' );
 		wp_update_plugins();
 		return $remote;
+	}
+
+	/**
+	 * Newer version on GitHub, or null. Uses the 6-hour cache, so it is cheap to call on every screen.
+	 *
+	 * @return array|null
+	 */
+	public static function available() {
+		$remote = self::remote();
+		if ( is_wp_error( $remote ) || ! version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
+			return null;
+		}
+		return $remote;
+	}
+
+	/**
+	 * Install the newest version right now, whatever the self-update setting and with or without a token
+	 * (the repository is public). Uses WordPress's own plugin upgrader; the plugin stays active.
+	 *
+	 * @return string|WP_Error New version number.
+	 */
+	public static function update_now() {
+		$remote = self::check_now();
+		if ( is_wp_error( $remote ) ) {
+			return $remote;
+		}
+		if ( ! version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
+			return new WP_Error( 'git_pilot_up_to_date', 'Git Pilot ' . GIT_PILOT_VERSION . ' is already the newest version.' );
+		}
+		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+		require_once ABSPATH . 'wp-admin/includes/misc.php';
+
+		$plugin         = self::basename();
+		$was_active     = is_plugin_active( $plugin );
+		$network_active = is_multisite() && is_plugin_active_for_network( $plugin );
+
+		self::$force = true;
+		delete_site_transient( 'update_plugins' );
+		wp_update_plugins(); // Runs inject() with the force flag, so WordPress knows the update.
+		$skin     = new WP_Ajax_Upgrader_Skin();
+		$upgrader = new Plugin_Upgrader( $skin );
+		$result   = $upgrader->upgrade( self::basename() );
+		self::$force = false;
+
+		// The upgrader deactivates a plugin while replacing it; switch Git Pilot back on (silently).
+		wp_clean_plugins_cache( true );
+		if ( $was_active && ! is_plugin_active( $plugin ) ) {
+			activate_plugin( $plugin, '', $network_active, true );
+		}
+
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( is_wp_error( $skin->result ) ) {
+			return $skin->result;
+		}
+		if ( $skin->get_errors()->has_errors() ) {
+			return new WP_Error( 'git_pilot_self_update', $skin->get_error_messages() );
+		}
+		if ( ! $result ) {
+			return new WP_Error( 'git_pilot_self_update', 'WordPress could not install the update (check file permissions).' );
+		}
+		self::clear();
+		wp_clean_plugins_cache( true );
+		return $remote['version'];
 	}
 
 	/** Called after a token is saved: start updating as soon as self-update becomes active. */

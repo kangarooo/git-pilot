@@ -14,13 +14,30 @@ class Git_Pilot_Admin {
 
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
-		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all' );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'self_update' );
 		foreach ( $actions as $a ) {
 			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
 		}
 		add_action( 'wp_ajax_git_pilot_device_start', array( __CLASS__, 'ajax_device_start' ) );
 		add_action( 'wp_ajax_git_pilot_device_poll', array( __CLASS__, 'ajax_device_poll' ) );
 		add_action( 'wp_ajax_git_pilot_browse', array( __CLASS__, 'ajax_browse' ) );
+		add_action( 'after_plugin_row', array( __CLASS__, 'plugin_row' ) );
+	}
+
+	/** "Update now" link under Git Pilot on the Plugins screen when self-update is off and a newer version exists. */
+	public static function plugin_row( $file ) {
+		if ( Git_Pilot_Self_Update::basename() !== $file || Git_Pilot_Self_Update::enabled() || ! current_user_can( self::cap() ) ) {
+			return;
+		}
+		$new = Git_Pilot_Self_Update::available();
+		if ( ! $new ) {
+			return;
+		}
+		printf(
+			'<tr class="plugin-update-tr active"><td colspan="4" class="plugin-update colspanchange"><div class="update-message notice inline notice-warning notice-alt"><p>Git Pilot %s is available. <a href="%s">Update now</a></p></div></td></tr>',
+			esc_html( $new['version'] ),
+			esc_url( self::action_url( 'self_update' ) )
+		);
 	}
 
 	public static function cap() {
@@ -230,6 +247,15 @@ class Git_Pilot_Admin {
 		self::back( null === $res ? 'Up to date.' : sprintf( 'Update available: %s %s', $res['short'], $res['message'] ), null === $res ? 'success' : 'warning' );
 	}
 
+	public static function action_self_update() {
+		self::guard( 'self_update' );
+		$res = Git_Pilot_Self_Update::update_now();
+		if ( is_wp_error( $res ) ) {
+			self::back( 'Git Pilot update: ' . $res->get_error_message(), 'git_pilot_up_to_date' === $res->get_error_code() ? 'success' : 'error', array( 'view' => 'settings' ) );
+		}
+		self::back( 'Git Pilot was updated to version ' . $res . '.', 'success' );
+	}
+
 	public static function action_check_all() {
 		self::guard( 'check_all' );
 		$n = 0;
@@ -301,7 +327,7 @@ class Git_Pilot_Admin {
 			self::back( 'Could not check for a Git Pilot update: ' . $remote->get_error_message(), 'error', array( 'view' => 'settings' ) );
 		}
 		if ( version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
-			self::back( sprintf( 'Git Pilot %s is available (you run %s). %s', $remote['version'], GIT_PILOT_VERSION, Git_Pilot_Self_Update::enabled() ? 'It will install automatically, or update it now from the Plugins screen.' : 'Self-update is off; turn it on to install it.' ), 'warning', array( 'view' => 'settings' ) );
+			self::back( sprintf( 'Git Pilot %s is available (you run %s). Use "Update Git Pilot now" above.', $remote['version'], GIT_PILOT_VERSION ), 'warning', array( 'view' => 'settings' ) );
 		}
 		self::back( sprintf( 'Git Pilot %s is the newest version.', GIT_PILOT_VERSION ), 'success', array( 'view' => 'settings' ) );
 	}
@@ -418,6 +444,16 @@ class Git_Pilot_Admin {
 			printf( '<a href="%s" class="nav-tab%s">%s</a>', esc_url( self::url( array( 'view' => $k ) ) ), $active ? ' nav-tab-active' : '', esc_html( 'edit' === $k && $id && 'edit' === $view ? 'Edit package' : $label ) );
 		}
 		echo '</nav>';
+		$new = Git_Pilot_Self_Update::available();
+		if ( $new ) {
+			printf(
+				'<div class="notice notice-info"><p>Git Pilot <strong>%s</strong> is available (you run %s). %s <a class="button button-primary" href="%s">Update Git Pilot now</a></p></div>',
+				esc_html( $new['version'] ),
+				esc_html( GIT_PILOT_VERSION ),
+				Git_Pilot_Self_Update::enabled() ? 'It will also install by itself shortly.' : 'Automatic updates are off (no token saved), so use the button.',
+				esc_url( self::action_url( 'self_update' ) )
+			);
+		}
 		$notice = get_transient( 'git_pilot_notice_' . get_current_user_id() );
 		if ( $notice ) {
 			delete_transient( 'git_pilot_notice_' . get_current_user_id() );
@@ -854,7 +890,7 @@ class Git_Pilot_Admin {
 						printf( '<label><input type="radio" name="s[self_update]" value="%s" %s> %s</label><br>', esc_attr( $k ), checked( $s['self_update'], $k, false ), esc_html( $l ) );
 					}
 					printf(
-						'<p class="description">Updates come from github.com/%s and install through the normal WordPress updater. Now: <strong>%s</strong>, version %s. <a href="%s">Check now</a></p>',
+						'<p class="description">Updates come from github.com/%s and install through the normal WordPress updater. Now: <strong>%s</strong>, version %s. <a href="%s">Check now</a>. The <em>Update Git Pilot now</em> button (shown when a new version exists) works in every mode, with or without a token.</p>',
 						esc_html( Git_Pilot_Self_Update::REPO ),
 						Git_Pilot_Self_Update::enabled() ? 'on' : 'off' . ( 'when_token' === $s['self_update'] ? ' (no token saved yet)' : '' ),
 						esc_html( GIT_PILOT_VERSION ),

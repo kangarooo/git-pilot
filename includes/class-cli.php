@@ -240,7 +240,11 @@ class Git_Pilot_CLI {
 		if ( isset( $assoc['check-only'] ) || ! version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
 			return;
 		}
-		WP_CLI::runcommand( 'plugin update ' . dirname( Git_Pilot_Self_Update::basename() ) );
+		$res = Git_Pilot_Self_Update::update_now(); // Works with self-update off and without a token.
+		if ( is_wp_error( $res ) ) {
+			WP_CLI::error( $res->get_error_message() );
+		}
+		WP_CLI::success( 'Git Pilot updated to ' . $res . '.' );
 	}
 
 	/**

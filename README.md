@@ -38,7 +38,9 @@ Download the zip of this repository (Code → Download ZIP), upload it in **Plug
 wp plugin install https://github.com/kangarooo/git-pilot/archive/refs/heads/main.zip --activate
 ```
 
-Git Pilot updates itself once you add any access token (or choose *Always* under **Settings → Update Git Pilot itself**). New versions show up in Dashboard → Updates and install automatically. `wp git-pilot self-update` checks and installs from the command line.
+Git Pilot updates itself once you add any access token (or choose *Always* under **Settings → Update Git Pilot itself**). New versions show up in Dashboard → Updates and install automatically.
+
+No token and automatic updates off? A banner on Git Pilot's screens (and a link on the Plugins screen) offers **Update Git Pilot now** whenever a newer version exists — it works without a token. `wp git-pilot self-update` does the same from the command line.
 
 ## Quick start
 
