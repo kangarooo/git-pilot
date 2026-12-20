@@ -80,6 +80,7 @@ class Git_Pilot_Device_Flow {
 			$settings['tokens']['github.com'] = Git_Pilot_Crypto::encrypt( $data['access_token'] );
 			Git_Pilot_Store::save_settings( $settings );
 			delete_site_transient( $key );
+			Git_Pilot_Self_Update::token_added();
 			return 'done';
 		}
 		$error = isset( $data['error'] ) ? $data['error'] : '';

@@ -14,7 +14,7 @@ class Git_Pilot_Admin {
 
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
-		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss' );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check' );
 		foreach ( $actions as $a ) {
 			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
 		}
@@ -110,6 +110,7 @@ class Git_Pilot_Admin {
 			$pkg['token'] = '';
 		} elseif ( '' !== $token ) {
 			$pkg['token'] = Git_Pilot_Crypto::encrypt( $token );
+			$token_added  = true;
 		}
 		foreach ( Git_Pilot_Store::all() as $other ) {
 			if ( $other['id'] !== $pkg['id'] && $other['type'] === $pkg['type'] && $other['slug'] === $pkg['slug'] ) {
@@ -119,6 +120,9 @@ class Git_Pilot_Admin {
 		// Check access straight away so a wrong repo or missing token shows up now, not at deploy time.
 		$probe = Git_Pilot_Provider::for_package( $pkg, true )->resolve( Git_Pilot_Store::branch_for( $pkg ) );
 		$pkg   = Git_Pilot_Store::save( $pkg );
+		if ( ! empty( $token_added ) ) {
+			Git_Pilot_Self_Update::token_added();
+		}
 		if ( is_wp_error( $probe ) ) {
 			self::back( 'Saved, but the repository could not be read: ' . $probe->get_error_message(), 'warning', array( 'view' => 'edit', 'id' => $pkg['id'] ) );
 		}
@@ -218,6 +222,7 @@ class Git_Pilot_Admin {
 		$settings['poll_interval'] = isset( $in['poll_interval'] ) && in_array( $in['poll_interval'], array( 'git_pilot_5min', 'git_pilot_15min', 'hourly', 'twicedaily', 'never' ), true ) ? $in['poll_interval'] : 'git_pilot_15min';
 		$settings['notify_email']  = sanitize_email( isset( $in['notify_email'] ) ? $in['notify_email'] : '' );
 		$settings['notify_on']     = isset( $in['notify_on'] ) && in_array( $in['notify_on'], array( 'none', 'failure', 'all' ), true ) ? $in['notify_on'] : 'failure';
+		$settings['self_update']   = isset( $in['self_update'] ) && in_array( $in['self_update'], array( 'when_token', 'on', 'off' ), true ) ? $in['self_update'] : 'when_token';
 		$settings['github_client'] = preg_replace( '/[^A-Za-z0-9._\-]/', '', isset( $in['github_client'] ) ? $in['github_client'] : '' );
 
 		$host  = strtolower( preg_replace( '/[^A-Za-z0-9.\-:]/', '', isset( $in['token_host'] ) ? $in['token_host'] : '' ) );
@@ -229,6 +234,10 @@ class Git_Pilot_Admin {
 		if ( $old !== $settings['poll_interval'] ) {
 			Git_Pilot_Poller::schedule();
 		}
+		Git_Pilot_Self_Update::clear();
+		if ( Git_Pilot_Self_Update::enabled() ) {
+			Git_Pilot_Self_Update::check_now();
+		}
 		self::back( 'Settings saved.', 'success', array( 'view' => 'settings' ) );
 	}
 
@@ -238,6 +247,18 @@ class Git_Pilot_Admin {
 		unset( $settings['tokens'][ sanitize_text_field( self::req( 'host' ) ) ] );
 		Git_Pilot_Store::save_settings( $settings );
 		self::back( 'Token removed.', 'success', array( 'view' => 'settings' ) );
+	}
+
+	public static function action_self_check() {
+		self::guard( 'self_check' );
+		$remote = Git_Pilot_Self_Update::check_now();
+		if ( is_wp_error( $remote ) ) {
+			self::back( 'Could not check for a Git Pilot update: ' . $remote->get_error_message(), 'error', array( 'view' => 'settings' ) );
+		}
+		if ( version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
+			self::back( sprintf( 'Git Pilot %s is available (you run %s). %s', $remote['version'], GIT_PILOT_VERSION, Git_Pilot_Self_Update::enabled() ? 'It will install automatically, or update it now from the Plugins screen.' : 'Self-update is off; turn it on to install it.' ), 'warning', array( 'view' => 'settings' ) );
+		}
+		self::back( sprintf( 'Git Pilot %s is the newest version.', GIT_PILOT_VERSION ), 'success', array( 'view' => 'settings' ) );
 	}
 
 	public static function action_export() {
@@ -623,6 +644,25 @@ class Git_Pilot_Admin {
 						<option value="all" <?php selected( $s['notify_on'], 'all' ); ?>>on every deploy</option>
 						<option value="none" <?php selected( $s['notify_on'], 'none' ); ?>>never</option>
 					</select></td></tr>
+				<tr><th>Update Git Pilot itself</th><td>
+					<?php
+					$su_opts = array(
+						'when_token' => 'Automatically once an access token is added (default)',
+						'on'         => 'Always, even without a token',
+						'off'        => 'Never',
+					);
+					foreach ( $su_opts as $k => $l ) {
+						printf( '<label><input type="radio" name="s[self_update]" value="%s" %s> %s</label><br>', esc_attr( $k ), checked( $s['self_update'], $k, false ), esc_html( $l ) );
+					}
+					printf(
+						'<p class="description">Updates come from github.com/%s and install through the normal WordPress updater. Now: <strong>%s</strong>, version %s. <a href="%s">Check now</a></p>',
+						esc_html( Git_Pilot_Self_Update::REPO ),
+						Git_Pilot_Self_Update::enabled() ? 'on' : 'off' . ( 'when_token' === $s['self_update'] ? ' (no token saved yet)' : '' ),
+						esc_html( GIT_PILOT_VERSION ),
+						esc_url( self::action_url( 'self_check' ) )
+					);
+					?>
+				</td></tr>
 				<tr><th>GitHub sign-in with a code</th><td>
 					<input name="s[github_client]" class="regular-text code" value="<?php echo esc_attr( $s['github_client'] ); ?>" placeholder="OAuth App Client ID (Iv1… or Ov23…)">
 					<p class="description">Create an OAuth App at github.com/settings/developers, tick <em>Enable Device Flow</em>, paste its Client ID, save, then press Connect. No client secret and no callback URL are needed.</p>

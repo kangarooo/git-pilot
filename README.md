@@ -23,7 +23,8 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 | **Monorepos** | Deploy a sub-folder of a repository |
 | **After deploy** | Clears OPcache, object cache and common page caches (WP Rocket, W3TC, Super Cache, LiteSpeed, SiteGround, Fastest Cache, Autoptimize, Breeze, Cache Enabler) |
 | **Log & email** | Deploy log with commit, trigger, user, duration; email on failure / waiting update / every deploy |
-| **WP-CLI** | `wp git-pilot add|list|deploy|commits|pin|unpin|check|backups|restore|export|import` |
+| **Updates itself** | As soon as an access token is added, Git Pilot keeps itself updated from this repository through the normal WordPress updater (auto-updates on). Settings: *when a token is added* (default), *always*, *never* |
+| **WP-CLI** | `wp git-pilot add|list|deploy|commits|pin|unpin|check|backups|restore|export|import|self-update` |
 | **Multisite** | Network-admin screen, one config for the network |
 | **No git binary needed** | Uses each host's archive API, so it runs on shared hosting |
 
@@ -35,7 +36,7 @@ Download the zip of this repository (Code → Download ZIP), upload it in **Plug
 wp plugin install https://github.com/kangarooo/git-pilot/archive/refs/heads/main.zip --activate
 ```
 
-Git Pilot can update itself: add `https://github.com/kangarooo/git-pilot` as a package with folder name `git-pilot`.
+Git Pilot updates itself once you add any access token (or choose *Always* under **Settings → Update Git Pilot itself**). New versions show up in Dashboard → Updates and install automatically. `wp git-pilot self-update` checks and installs from the command line.
 
 ## Quick start
 

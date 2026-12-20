@@ -89,6 +89,9 @@ class Git_Pilot_CLI {
 			$pkg['token'] = Git_Pilot_Crypto::encrypt( $assoc['token'] );
 		}
 		$pkg = Git_Pilot_Store::save( $pkg );
+		if ( ! empty( $assoc['token'] ) ) {
+			Git_Pilot_Self_Update::token_added();
+		}
 		WP_CLI::success( sprintf( 'Linked %s as %s (id %s).', $pkg['repo'], $pkg['slug'], $pkg['id'] ) );
 		WP_CLI::log( 'Webhook URL: ' . Git_Pilot_Webhook::url( $pkg ) );
 		WP_CLI::log( 'Secret:      ' . $pkg['secret'] );
@@ -208,6 +211,26 @@ class Git_Pilot_CLI {
 			WP_CLI::error( $res->get_error_message() );
 		}
 		WP_CLI::success( 'Restored.' );
+	}
+
+	/**
+	 * Check GitHub for a newer Git Pilot and install it.
+	 *
+	 * [--check-only]
+	 * : Only report, do not install.
+	 *
+	 * @subcommand self-update
+	 */
+	public function self_update( $args, $assoc ) {
+		$remote = Git_Pilot_Self_Update::check_now();
+		if ( is_wp_error( $remote ) ) {
+			WP_CLI::error( $remote->get_error_message() );
+		}
+		WP_CLI::log( sprintf( 'Installed %s, newest %s (%s). Self-update is %s.', GIT_PILOT_VERSION, $remote['version'], substr( $remote['sha'], 0, 7 ), Git_Pilot_Self_Update::enabled() ? 'on' : 'off' ) );
+		if ( isset( $assoc['check-only'] ) || ! version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
+			return;
+		}
+		WP_CLI::runcommand( 'plugin update ' . dirname( Git_Pilot_Self_Update::basename() ) );
 	}
 
 	/**
