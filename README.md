@@ -10,7 +10,7 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 |---|---|
 | **Git hosts** | GitHub, GitHub Enterprise, GitLab (cloud & self-hosted), Bitbucket Cloud, Gitea, Forgejo, Codeberg |
 | **Public repos** | Work with no login and no token |
-| **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). GitHub can also be connected with a **code**: the site shows a short code, you type it at github.com/login/device. No callback URL, so it works on localhost and firewalled staging |
+| **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). **Connect GitHub automatically**: GitHub opens with everything filled in, you press Create, choose repositories and come back connected, with nothing to copy. The site gets read-only access and makes its own 1-hour tokens. Works on localhost and firewalled staging. Prefer a token? **Get your GitHub token** opens a pre-filled page and the paste box checks it before saving |
 | **Auto-pull on push** | Per-package webhook URL + secret. Signatures verified (GitHub/Gitea/Forgejo/Bitbucket HMAC-SHA256, GitLab token). Only pushes to the tracked branch (or tags) deploy |
 | **Polling fallback** | Cron checks for new commits every 5/15/60 min for sites the git host can't reach |
 | **Choose the version** | **List branches / Show commits / List tags** buttons right on the Add/Edit form (work before saving; click a branch to use it), and Commits / Branches / Tags buttons on every package. Deploy any of them, or type any SHA/tag/branch |
@@ -42,10 +42,12 @@ Git Pilot updates itself once you add any access token (or choose *Always* under
 
 No token and automatic updates off? A banner on Git Pilot's screens (and a link on the Plugins screen) offers **Update Git Pilot now** whenever a newer version exists — it works without a token. `wp git-pilot self-update` does the same from the command line.
 
+The Plugins screen shows, for Git Pilot and every plugin it deploys, when it was last updated, whether it is up to date, and whether auto-update is on.
+
 ## Quick start
 
 1. **Git Pilot → Add package**, paste the repository URL (e.g. `https://github.com/you/my-plugin`) and the branch. Theme or plugin is detected for you.
-2. Private repo? Paste a token (GitHub fine-grained token with *Contents: read*; GitLab `read_api`; Bitbucket access token or `user:app_password`; Gitea token) — or connect GitHub once in **Settings** with a code.
+2. Private repo? Paste a token (GitHub fine-grained token with *Contents: read*; GitLab `read_api`; Bitbucket access token or `user:app_password`; Gitea token) — or press **Settings → Connect GitHub automatically** once and copy nothing.
 3. **Deploy latest**.
 4. Copy the webhook URL + secret from the package's Edit screen into your repository's webhook settings. From now on every push deploys.
 

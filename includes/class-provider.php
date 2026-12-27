@@ -448,6 +448,55 @@ class Git_Pilot_Provider {
 		return new WP_Error( 'git_pilot_detect', 'Could not tell whether this is a theme or a plugin: no style.css with "Theme Name" and no PHP file with "Plugin Name" at the top of ' . ( '' === $prefix ? 'the repository' : '"' . $prefix . '"' ) . '. Choose the type by hand, or set "Folder in repository".' );
 	}
 
+	/** Page where a read-only token for this host is created, filled in as far as the host allows. */
+	public static function token_page( $provider, $host = '', $repo = '' ) {
+		$host = '' !== $host ? $host : self::DEFAULT_HOSTS[ $provider ];
+		$site = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+		switch ( $provider ) {
+			case 'gitlab':
+				return 'https://' . $host . '/-/user_settings/personal_access_tokens?name=' . rawurlencode( 'Git Pilot ' . $site ) . '&scopes=read_api';
+			case 'bitbucket':
+				return '' !== $repo ? 'https://bitbucket.org/' . $repo . '/admin/access-tokens' : 'https://bitbucket.org/account/settings/';
+			case 'gitea':
+				return 'https://' . $host . '/user/settings/applications';
+			default:
+				if ( 'github.com' !== $host ) {
+					return 'https://' . $host . '/settings/tokens/new';
+				}
+				$owner = false !== strpos( $repo, '/' ) ? strtok( $repo, '/' ) : '';
+				return 'https://github.com/settings/personal-access-tokens/new?name=' . rawurlencode( substr( 'Git Pilot ' . $site, 0, 40 ) )
+					. '&description=' . rawurlencode( 'Lets Git Pilot on ' . $site . ' read repositories' )
+					. '&expires_in=366&contents=read' . ( '' !== $owner ? '&target_name=' . rawurlencode( $owner ) : '' );
+		}
+	}
+
+	/**
+	 * Ask github.com who a token belongs to.
+	 *
+	 * @return string|WP_Error Login name; error code git_pilot_bad_token when GitHub rejects the token.
+	 */
+	public static function github_login( $token ) {
+		$res = wp_remote_get(
+			'https://api.github.com/user',
+			array(
+				'headers' => array(
+					'User-Agent'    => 'Git-Pilot-WordPress/' . GIT_PILOT_VERSION,
+					'Authorization' => 'Bearer ' . $token,
+				),
+				'timeout' => 15,
+			)
+		);
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $res );
+		if ( 401 === $code ) {
+			return new WP_Error( 'git_pilot_bad_token', 'GitHub does not accept this token. Copy it again; it starts with github_pat_ or ghp_.' );
+		}
+		$data = json_decode( wp_remote_retrieve_body( $res ), true );
+		return isset( $data['login'] ) ? $data['login'] : new WP_Error( 'git_pilot_api', 'GitHub answered HTTP ' . $code );
+	}
+
 	/** Newest tag name (by API order, which is newest-first on every supported host), or WP_Error. */
 	public function latest_tag() {
 		$tags = $this->refs( 'tags', 20 );

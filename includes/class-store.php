@@ -56,6 +56,7 @@ class Git_Pilot_Store {
 			'notify_on'     => 'failure',  // none | failure | all.
 			'github_client' => '',         // OAuth App client ID for the device-code sign-in.
 			'tokens'        => array(),    // host => encrypted token (account-wide tokens).
+			'github_apps'   => array(),    // One-click GitHub connections, see Git_Pilot_GitHub_App.
 			'self_update'   => 'when_token', // when_token | on | off: keep Git Pilot itself updated.
 		);
 		$saved = get_site_option( self::SETTINGS, array() );
@@ -131,7 +132,10 @@ class Git_Pilot_Store {
 		}
 		$host   = Git_Pilot_Provider::for_package( $pkg )->host();
 		$tokens = self::settings()['tokens'];
-		return isset( $tokens[ $host ] ) ? Git_Pilot_Crypto::decrypt( $tokens[ $host ] ) : '';
+		if ( isset( $tokens[ $host ] ) ) {
+			return Git_Pilot_Crypto::decrypt( $tokens[ $host ] );
+		}
+		return 'github.com' === $host ? Git_Pilot_GitHub_App::token_for_repo( $pkg['repo'] ) : '';
 	}
 
 	/** Config export without secrets or tokens, to copy packages between staging and production. */

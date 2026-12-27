@@ -14,6 +14,12 @@ class Git_Pilot_Device_Flow {
 
 	const TRANSIENT = 'git_pilot_device';
 
+	/** Client ID from Settings, else the one built into Git Pilot. */
+	public static function client_id() {
+		$own = Git_Pilot_Store::settings()['github_client'];
+		return '' !== $own ? $own : GIT_PILOT_GITHUB_CLIENT_ID;
+	}
+
 	private static function post( $url, array $body ) {
 		$res = wp_remote_post(
 			$url,
@@ -32,7 +38,7 @@ class Git_Pilot_Device_Flow {
 
 	/** Step 1: ask GitHub for a user code. */
 	public static function start() {
-		$client = Git_Pilot_Store::settings()['github_client'];
+		$client = self::client_id();
 		if ( '' === $client ) {
 			return new WP_Error( 'git_pilot_device', 'Enter the Client ID of your GitHub OAuth App first.' );
 		}
@@ -67,7 +73,7 @@ class Git_Pilot_Device_Flow {
 		$data = self::post(
 			'https://github.com/login/oauth/access_token',
 			array(
-				'client_id'   => Git_Pilot_Store::settings()['github_client'],
+				'client_id'   => self::client_id(),
 				'device_code' => $flow['device_code'],
 				'grant_type'  => 'urn:ietf:params:oauth:grant-type:device_code',
 			)

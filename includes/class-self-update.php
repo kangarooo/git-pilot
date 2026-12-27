@@ -36,7 +36,7 @@ class Git_Pilot_Self_Update {
 
 	/** Is any access token saved anywhere? */
 	public static function has_token() {
-		if ( array_filter( Git_Pilot_Store::settings()['tokens'] ) ) {
+		if ( array_filter( Git_Pilot_Store::settings()['tokens'] ) || Git_Pilot_GitHub_App::apps() ) {
 			return true;
 		}
 		foreach ( Git_Pilot_Store::all() as $pkg ) {
@@ -108,8 +108,19 @@ class Git_Pilot_Self_Update {
 	public static function remote( $force = false ) {
 		$cached = get_site_transient( self::TRANSIENT );
 		if ( ! $force && is_array( $cached ) ) {
-			return $cached;
+			// A failed check is remembered for 10 minutes, so screens do not wait for GitHub again and again.
+			return isset( $cached['error'] ) ? new WP_Error( 'git_pilot_self_update', $cached['error'] ) : $cached;
 		}
+		$info = self::fetch_remote();
+		if ( is_wp_error( $info ) ) {
+			set_site_transient( self::TRANSIENT, array( 'error' => $info->get_error_message() ), 10 * MINUTE_IN_SECONDS );
+			return $info;
+		}
+		set_site_transient( self::TRANSIENT, $info, 6 * HOUR_IN_SECONDS );
+		return $info;
+	}
+
+	private static function fetch_remote() {
 		$token = self::github_token();
 		$data  = self::api( '/commits/' . self::BRANCH, $token );
 		if ( is_wp_error( $data ) && '' !== $token ) {
@@ -127,15 +138,14 @@ class Git_Pilot_Self_Update {
 		if ( ! preg_match( '/^[ \t\/*#@]*Version:\s*(\S+)/mi', (string) $php, $m ) ) {
 			return new WP_Error( 'git_pilot_self_update', 'No Version header found.' );
 		}
-		$info = array(
+		return array(
 			'version' => $m[1],
 			'sha'     => $data['sha'],
 			'message' => strtok( (string) $data['commit']['message'], "\n" ),
 			'date'    => $data['commit']['committer']['date'],
 			'auth'    => '' !== $token, // Token worked: also send it with the download.
+			'checked' => time(),
 		);
-		set_site_transient( self::TRANSIENT, $info, 6 * HOUR_IN_SECONDS );
-		return $info;
 	}
 
 	private static function package_url( $sha ) {

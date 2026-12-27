@@ -14,14 +14,75 @@ class Git_Pilot_Admin {
 
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
-		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'self_update' );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'self_update', 'app_start', 'app_remove', 'github_token' );
 		foreach ( $actions as $a ) {
 			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
 		}
 		add_action( 'wp_ajax_git_pilot_device_start', array( __CLASS__, 'ajax_device_start' ) );
 		add_action( 'wp_ajax_git_pilot_device_poll', array( __CLASS__, 'ajax_device_poll' ) );
+		add_action( 'wp_ajax_git_pilot_token_page', array( __CLASS__, 'ajax_token_page' ) );
 		add_action( 'wp_ajax_git_pilot_browse', array( __CLASS__, 'ajax_browse' ) );
+		add_action( 'admin_post', array( __CLASS__, 'github_return' ) ); // GitHub comes back to admin-post.php without an action.
 		add_action( 'after_plugin_row', array( __CLASS__, 'plugin_row' ) );
+		add_filter( 'plugin_row_meta', array( __CLASS__, 'plugin_meta' ), 10, 2 );
+	}
+
+	/** Plugins screen: last update, up to date or not, and auto-update state, for Git Pilot and every plugin it deploys. */
+	public static function plugin_meta( $meta, $file ) {
+		if ( ! current_user_can( self::cap() ) ) {
+			return $meta;
+		}
+		$format = get_option( 'date_format' ) . ' H:i';
+		if ( Git_Pilot_Self_Update::basename() === $file ) {
+			$remote  = Git_Pilot_Self_Update::remote();
+			$updated = (int) filemtime( GIT_PILOT_FILE );
+			$checked = is_wp_error( $remote ) || empty( $remote['checked'] ) ? 0 : $remote['checked'];
+			if ( is_wp_error( $remote ) ) {
+				$state = array( 'unknown', 'could not check for updates: ' . $remote->get_error_message() );
+			} elseif ( version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
+				$state = array( 'update', 'update available: ' . $remote['version'] );
+			} else {
+				$state = array( 'latest', 'up to date' );
+			}
+			$auto = Git_Pilot_Self_Update::enabled() ? 'auto-update on' : 'auto-update off';
+			$link = self::url( array( 'view' => 'settings' ) );
+		} else {
+			$pkg = null;
+			foreach ( Git_Pilot_Store::all() as $p ) {
+				if ( 'plugin' === $p['type'] && dirname( $file ) === $p['slug'] ) {
+					$pkg = $p;
+					break;
+				}
+			}
+			if ( ! $pkg ) {
+				return $meta;
+			}
+			$updated = $pkg['deployed_at'] ? (int) $pkg['deployed_at'] : (int) @filemtime( WP_PLUGIN_DIR . '/' . $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$checked = (int) $pkg['checked_at'];
+			$state   = Git_Pilot_Poller::status( $pkg );
+			$modes   = array(
+				'auto'    => 'auto-update on',
+				'approve' => 'updates wait for approval',
+				'off'     => 'auto-update off',
+			);
+			$auto    = $pkg['pinned'] ? 'pinned to ' . substr( $pkg['pinned'], 0, 7 ) : $modes[ $pkg['mode'] ];
+			$link    = self::url( array( 'view' => 'versions', 'id' => $pkg['id'] ) );
+		}
+		if ( $updated ) {
+			$meta[] = 'Last updated ' . esc_html( wp_date( $format, $updated ) );
+		}
+		$colors = array(
+			'latest' => '#007017',
+			'update' => '#996800',
+		);
+		$meta[] = sprintf(
+			'<strong style="color:%s">%s</strong>%s',
+			isset( $colors[ $state[0] ] ) ? $colors[ $state[0] ] : 'inherit',
+			esc_html( ucfirst( $state[1] ) ),
+			$checked ? ' (checked ' . esc_html( human_time_diff( $checked ) ) . ' ago)' : ''
+		);
+		$meta[] = sprintf( '<a href="%s">Git Pilot: %s</a>', esc_url( $link ), esc_html( $auto ) );
+		return $meta;
 	}
 
 	/** "Update now" link under Git Pilot on the Plugins screen when self-update is off and a newer version exists. */
@@ -312,6 +373,72 @@ class Git_Pilot_Admin {
 		self::back( 'Settings saved.', 'success', array( 'view' => 'settings' ) );
 	}
 
+	/** Send the browser to GitHub with the app details filled in (GitHub only accepts them as a POST form). */
+	public static function action_app_start() {
+		self::guard( 'app_start' );
+		$org                = preg_replace( '/[^A-Za-z0-9-]/', '', (string) self::req( 'org' ) );
+		list( $url, $data ) = Git_Pilot_GitHub_App::start( $org );
+		nocache_headers();
+		header( 'Content-Type: text/html; charset=utf-8' );
+		printf(
+			'<!DOCTYPE html><meta charset="utf-8"><title>Connecting to GitHub</title><form id="f" method="post" action="%s"><input type="hidden" name="manifest" value="%s"><p>Taking you to GitHub… <button>Continue</button></p></form><script>document.getElementById("f").submit();</script>',
+			esc_url( $url ),
+			esc_attr( wp_json_encode( $data ) )
+		);
+		exit;
+	}
+
+	/** Browser returning from GitHub: first after creating the app, then after choosing repositories. */
+	public static function github_return() {
+		// phpcs:disable WordPress.Security.NonceVerification -- protected by the one-time state value.
+		$code  = isset( $_GET['code'] ) ? sanitize_text_field( wp_unslash( $_GET['code'] ) ) : '';
+		$state = isset( $_GET['state'] ) ? sanitize_text_field( wp_unslash( $_GET['state'] ) ) : '';
+		$setup = isset( $_GET['installation_id'], $_GET['setup_action'] );
+		// phpcs:enable
+		$created = '' !== $code && 0 === strpos( $state, 'gp' );
+		if ( ( ! $created && ! $setup ) || ! current_user_can( self::cap() ) ) {
+			return;
+		}
+		if ( $created ) {
+			$app = Git_Pilot_GitHub_App::finish( $code, $state );
+			if ( is_wp_error( $app ) ) {
+				self::back( 'GitHub was not connected. ' . $app->get_error_message(), 'error', array( 'view' => 'settings' ) );
+			}
+			Git_Pilot_Self_Update::token_added();
+			wp_redirect( Git_Pilot_GitHub_App::install_url( $app ) ); // phpcs:ignore WordPress.Security.SafeRedirect -- github.com.
+			exit;
+		}
+		Git_Pilot_GitHub_App::forget();
+		self::back( 'GitHub is connected. The repositories you chose now work without a token.', 'success', array( 'view' => 'settings' ) );
+	}
+
+	public static function action_app_remove() {
+		self::guard( 'app_remove' );
+		Git_Pilot_GitHub_App::remove( (int) self::req( 'app' ) );
+		self::back( 'GitHub connection removed from this site. You can also delete the app on GitHub: Settings → Developer settings → GitHub Apps.', 'success', array( 'view' => 'settings' ) );
+	}
+
+	/** Pasted GitHub token: check it with GitHub, then save it for all repositories on github.com. */
+	public static function action_github_token() {
+		self::guard( 'github_token' );
+		$token = trim( (string) self::req( 'token' ) );
+		if ( '' === $token ) {
+			self::back( 'Paste the token first.', 'error', array( 'view' => 'settings' ) );
+		}
+		$login = Git_Pilot_Provider::github_login( $token );
+		if ( is_wp_error( $login ) && 'git_pilot_bad_token' === $login->get_error_code() ) {
+			self::back( 'Not saved. ' . $login->get_error_message(), 'error', array( 'view' => 'settings' ) );
+		}
+		$settings                         = Git_Pilot_Store::settings();
+		$settings['tokens']['github.com'] = Git_Pilot_Crypto::encrypt( $token );
+		Git_Pilot_Store::save_settings( $settings );
+		Git_Pilot_Self_Update::token_added();
+		if ( is_wp_error( $login ) ) {
+			self::back( 'Token saved, but it could not be checked: ' . $login->get_error_message(), 'warning', array( 'view' => 'settings' ) );
+		}
+		self::back( sprintf( 'Token saved. Connected to GitHub as %s.', $login ), 'success', array( 'view' => 'settings' ) );
+	}
+
 	public static function action_disconnect() {
 		self::guard( 'disconnect' );
 		$settings = Git_Pilot_Store::settings();
@@ -409,6 +536,19 @@ class Git_Pilot_Admin {
 				'deployed' => $saved ? $saved['deployed_sha'] : '',
 			)
 		);
+	}
+
+	/** Open the token page that matches the repository typed in the form. */
+	public static function ajax_token_page() {
+		check_ajax_referer( 'git_pilot_browse' );
+		if ( ! current_user_can( self::cap() ) ) {
+			wp_die( 'forbidden', 403 );
+		}
+		$provider = sanitize_key( wp_unslash( isset( $_GET['provider'] ) ? $_GET['provider'] : 'github' ) );
+		$url      = sanitize_text_field( wp_unslash( isset( $_GET['repo_url'] ) ? $_GET['repo_url'] : '' ) );
+		$in       = self::sanitize_package( Git_Pilot_Provider::parse_url( $url, $provider ) );
+		wp_redirect( Git_Pilot_Provider::token_page( $in['provider'], $in['host'], $in['repo'] ) ); // phpcs:ignore WordPress.Security.SafeRedirect -- the admin's own git host.
+		exit;
 	}
 
 	public static function ajax_device_poll() {
@@ -629,7 +769,8 @@ class Git_Pilot_Admin {
 					<?php if ( $p['token'] ) : ?>
 						<label><input type="checkbox" name="pkg[token_clear]" value="1"> remove saved token</label>
 					<?php endif; ?>
-					<p class="description">Leave empty for public repositories. Private: GitHub fine-grained token (Contents: read), GitLab token (read_api), Bitbucket access token or <code>username:app_password</code>, Gitea token. Or connect GitHub once in Settings with a code. Stored encrypted.</p>
+					<a class="button" id="gp-get-token" target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::token_page( $p['provider'], $p['host'], $p['repo'] ) ); ?>">Get a token</a>
+					<p class="description">Leave empty for public repositories, and for GitHub repositories connected in <a href="<?php echo esc_url( self::url( array( 'view' => 'settings' ) ) . '#gp-github' ); ?>">Settings → Connect GitHub automatically</a>. <em>Get a token</em> opens the right page for the repository above; the token needs read access to code. Stored encrypted.</p>
 				</td></tr>
 				<tr><th>When you push</th><td>
 					<label><input type="radio" name="pkg[mode]" value="auto" <?php checked( $p['mode'], 'auto' ); ?>> Pull and deploy automatically</label><br>
@@ -690,6 +831,10 @@ class Git_Pilot_Admin {
 					out.innerHTML=h;
 				}).catch(function(e){status.textContent='';out.textContent=String(e);});
 			}
+			var get=document.getElementById('gp-get-token');
+			if(get){get.addEventListener('click',function(){
+				get.href=ajaxurl+'?action=git_pilot_token_page&_ajax_nonce='+<?php echo wp_json_encode( wp_create_nonce( 'git_pilot_browse' ) ); ?>+'&provider='+encodeURIComponent(document.getElementById('gp-provider').value)+'&repo_url='+encodeURIComponent(document.getElementById('gp-url').value);
+			});}
 			document.querySelectorAll('.gp-browse').forEach(function(b){b.addEventListener('click',function(){load(b.getAttribute('data-kind'));});});
 			out.addEventListener('click',function(e){var t=e.target.closest('.gp-use');if(!t)return;branch.value=t.getAttribute('data-b');var r=document.querySelector('input[name="pkg[track]"][value="branch"]');if(r)r.checked=true;load('commits');});
 		})();
@@ -852,9 +997,49 @@ class Git_Pilot_Admin {
 		echo '</tbody></table>';
 	}
 
+	private static function github_box( array $s ) {
+		$post = admin_url( 'admin-post.php' );
+		?>
+		<div class="gp-box" id="gp-github">
+			<h2>Connect GitHub for private repositories</h2>
+			<?php
+			foreach ( Git_Pilot_GitHub_App::apps() as $app ) {
+				$on    = Git_Pilot_GitHub_App::installations( $app );
+				$names = is_wp_error( $on ) ? array() : array_filter( array_map( static function ( $i ) {
+					return isset( $i['account']['login'] ) ? $i['account']['login'] : '';
+				}, $on ) );
+				$text  = is_wp_error( $on ) ? 'Problem: ' . $on->get_error_message() : ( $names ? 'Connected to ' . implode( ', ', $names ) . '.' : 'Almost done: choose which repositories this site may read.' );
+				printf(
+					'<p><span class="gp-badge %s">%s</span> <a class="button" href="%s">Choose repositories</a> <a href="%s" onclick="return confirm(\'Remove this GitHub connection?\')">remove</a></p>',
+					$names ? 'gp-ok' : 'gp-pending',
+					esc_html( $text ),
+					esc_url( Git_Pilot_GitHub_App::install_url( $app ) ),
+					esc_url( self::action_url( 'app_remove', array( 'app' => $app['id'] ) ) )
+				);
+			}
+			?>
+			<form method="post" action="<?php echo esc_url( $post ); ?>">
+				<input type="hidden" name="action" value="git_pilot_app_start"><?php wp_nonce_field( 'git_pilot_app_start' ); ?>
+				<p><button class="button button-primary">Connect GitHub automatically</button>
+				<label>&nbsp; Organization, if the repositories belong to one: <input name="org" class="code" size="18" placeholder="(my own account)"></label></p>
+				<p class="description">Nothing to copy. GitHub opens: press <em>Create GitHub App</em>, choose repositories, press <em>Install</em>, and you come back here connected. This site gets read-only access to the code you choose.</p>
+			</form>
+			<details<?php echo isset( $s['tokens']['github.com'] ) ? ' open' : ''; ?>>
+				<summary style="cursor:pointer">Or copy and paste a token</summary>
+				<form method="post" action="<?php echo esc_url( $post ); ?>">
+					<input type="hidden" name="action" value="git_pilot_github_token"><?php wp_nonce_field( 'git_pilot_github_token' ); ?>
+					<p>1. <a class="button" target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::token_page( 'github' ) ); ?>">Get your GitHub token</a> &nbsp;Name, expiry and read access are filled in. Under <em>Repository access</em> choose your repositories, then press <em>Generate token</em> and copy it.</p>
+					<p>2. <input name="token" type="password" class="regular-text code" autocomplete="new-password" placeholder="<?php echo isset( $s['tokens']['github.com'] ) ? 'a token is saved; paste to replace it' : 'paste the token here'; ?>"> <button class="button">Save and check</button></p>
+				</form>
+			</details>
+		</div>
+		<?php
+	}
+
 	private static function screen_settings() {
 		$s     = Git_Pilot_Store::settings();
 		$nonce = wp_create_nonce( 'git_pilot_device' );
+		self::github_box( $s );
 		?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<input type="hidden" name="action" value="git_pilot_settings">
@@ -899,9 +1084,14 @@ class Git_Pilot_Admin {
 					?>
 				</td></tr>
 				<tr><th>GitHub sign-in with a code</th><td>
-					<input name="s[github_client]" class="regular-text code" value="<?php echo esc_attr( $s['github_client'] ); ?>" placeholder="OAuth App Client ID (Iv1… or Ov23…)">
-					<p class="description">Create an OAuth App at github.com/settings/developers, tick <em>Enable Device Flow</em>, paste its Client ID, save, then press Connect. No client secret and no callback URL are needed.</p>
-					<p><button type="button" class="button" id="gp-connect">Connect GitHub with a code</button> <span id="gp-device"></span></p>
+					<?php if ( '' !== Git_Pilot_Device_Flow::client_id() ) : ?>
+						<p><button type="button" class="button" id="gp-connect">Connect GitHub with a code</button> <span id="gp-device"></span></p>
+					<?php endif; ?>
+					<details>
+						<summary style="cursor:pointer">For developers: use your own OAuth App</summary>
+						<p><input name="s[github_client]" class="regular-text code" value="<?php echo esc_attr( $s['github_client'] ); ?>" placeholder="Client ID (Iv1… or Ov23…)"></p>
+						<p class="description">Not needed for <em>Connect GitHub automatically</em> above. Create an OAuth App at github.com/settings/developers, tick <em>Enable Device Flow</em>, paste its Client ID and save; a Connect button then appears here.</p>
+					</details>
 				</td></tr>
 				<tr><th>Account tokens</th><td>
 					<?php if ( $s['tokens'] ) : ?>
