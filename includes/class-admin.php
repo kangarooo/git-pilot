@@ -17,7 +17,7 @@ class Git_Pilot_Admin {
 
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
-		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'self_update', 'app_start', 'app_remove', 'host_token', 'hook', 'quick_add' );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'update_all', 'self_update', 'app_start', 'app_remove', 'host_token', 'hook', 'quick_add' );
 		foreach ( $actions as $a ) {
 			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
 		}
@@ -329,6 +329,46 @@ class Git_Pilot_Admin {
 			self::back( 'Git Pilot update: ' . $res->get_error_message(), 'git_pilot_up_to_date' === $res->get_error_code() ? 'success' : 'error', array( 'view' => 'settings' ) );
 		}
 		self::back( 'Git Pilot was updated to version ' . $res . '.', 'success' );
+	}
+
+	/** Packages "Update all" installs: a newer commit exists and the package is not pinned. */
+	private static function updatable() {
+		$out = array();
+		foreach ( Git_Pilot_Store::all() as $id => $p ) {
+			if ( '' === $p['pinned'] && 'update' === Git_Pilot_Poller::status( $p )[0] ) {
+				$out[ $id ] = $p['slug'];
+			}
+		}
+		return $out;
+	}
+
+	public static function action_update_all() {
+		self::guard( 'update_all' );
+		ignore_user_abort( true );
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		}
+		$done   = array();
+		$failed = array();
+		foreach ( self::updatable() as $id => $slug ) {
+			$res = Git_Pilot_Deployer::deploy( $id, null, 'manual' );
+			if ( is_wp_error( $res ) ) {
+				$failed[] = $slug . ' (' . $res->get_error_message() . ')';
+			} else {
+				Git_Pilot_Store::patch( $id, array( 'latest_sha' => $res['sha'] ) );
+				$done[] = $slug . ( '' !== $res['version'] ? ' ' . $res['version'] : '' );
+			}
+		}
+		if ( 'update' === Git_Pilot_Self_Update::state()[0] ) { // Last, because it replaces the running plugin.
+			$res = Git_Pilot_Self_Update::update_now();
+			if ( is_wp_error( $res ) ) {
+				$failed[] = 'git-pilot (' . $res->get_error_message() . ')';
+			} else {
+				$done[] = 'git-pilot ' . $res;
+			}
+		}
+		$msg = ( $done ? 'Updated: ' . implode( ', ', $done ) . '.' : '' ) . ( $failed ? ' Not updated: ' . implode( '; ', $failed ) . '.' : '' );
+		self::back( '' !== $msg ? trim( $msg ) : 'Nothing to update.', $failed ? 'error' : 'success' );
 	}
 
 	public static function action_check_all() {
@@ -723,7 +763,27 @@ class Git_Pilot_Admin {
 			printf( '<p>No packages yet. Paste a link above, or use <a href="%s">Add package</a> to choose the options yourself. Private repositories need a token from the GitHub, Bitbucket or GitLab tab first.</p>', esc_url( self::url( array( 'view' => 'edit' ) ) ) );
 		}
 		$refreshed = 0;
-		printf( '<p style="margin-top:12px"><a class="button" href="%s">Check all for updates now</a></p>', esc_url( self::action_url( 'check_all' ) ) );
+		foreach ( $all as $k => $p ) {
+			if ( $refreshed < 5 && ( ! $p['checked_at'] || time() - $p['checked_at'] > 900 ) ) {
+				$all[ $k ] = Git_Pilot_Poller::refresh( $p ); // A few live checks per page view; the rest come from the scheduled check.
+				++$refreshed;
+			}
+		}
+		$names = array_values( self::updatable() );
+		if ( 'update' === Git_Pilot_Self_Update::state()[0] ) {
+			$names[] = 'git-pilot';
+		}
+		printf( '<p style="margin-top:12px"><a class="button" href="%s">Check all for updates now</a>', esc_url( self::action_url( 'check_all' ) ) );
+		if ( $names ) {
+			$more = count( $names ) - 6;
+			printf(
+				' <a class="button button-primary" id="gp-update-all" href="%s" title="%s" onclick="if(this.dataset.busy)return false;this.dataset.busy=1;this.textContent=\'Updating…\'">Update all (%s)</a>',
+				esc_url( self::action_url( 'update_all' ) ),
+				esc_attr( implode( ', ', $names ) ),
+				esc_html( implode( ', ', array_slice( $names, 0, 6 ) ) . ( $more > 0 ? ' and ' . $more . ' more' : '' ) )
+			);
+		}
+		echo '</p>';
 		printf( '<form method="post" id="gp-packages" action="%s"><input type="hidden" name="action" value="git_pilot_remove">', esc_url( admin_url( 'admin-post.php' ) ) );
 		wp_nonce_field( 'git_pilot_remove' );
 		if ( $all ) {
@@ -746,10 +806,6 @@ class Git_Pilot_Admin {
 			}
 			echo '</td><td><a href="' . esc_url( $prov->web_url() ) . '" target="_blank" rel="noopener">' . esc_html( $p['repo'] ) . '</a><br><small>' . esc_html( Git_Pilot_Provider::labels()[ $p['provider'] ] . ( $p['subdir'] ? ' · /' . $p['subdir'] : '' ) ) . '</small></td>';
 			echo '<td>' . esc_html( 'tag' === $p['track'] ? 'newest tag' : Git_Pilot_Store::branch_for( $p ) ) . '</td><td>';
-			if ( $refreshed < 5 && ( ! $p['checked_at'] || time() - $p['checked_at'] > 900 ) ) {
-				$p = Git_Pilot_Poller::refresh( $p ); // A few live checks per page view; the rest come from the scheduled check.
-				++$refreshed;
-			}
 			self::version_cell( $p );
 			echo '</td><td>';
 			if ( $p['deployed_sha'] ) {
