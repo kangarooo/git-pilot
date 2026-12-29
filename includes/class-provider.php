@@ -433,20 +433,20 @@ class Git_Pilot_Provider {
 	}
 
 	/** Recent commits on a branch. */
-	public function commits( $branch, $limit = 20 ) {
+	public function commits( $branch, $limit = 20, $page = 1 ) {
 		switch ( $this->provider ) {
 			case 'gitlab':
-				$list = $this->get( '/repository/commits', array( 'ref_name' => $branch, 'per_page' => (string) $limit ) );
+				$list = $this->get( '/repository/commits', array( 'ref_name' => $branch, 'per_page' => (string) $limit, 'page' => (string) $page ) );
 				break;
 			case 'bitbucket':
-				$list = $this->get( '/commits/' . rawurlencode( $branch ), array( 'pagelen' => (string) $limit ) );
+				$list = $this->get( '/commits/' . rawurlencode( $branch ), array( 'pagelen' => (string) $limit, 'page' => (string) $page ) );
 				$list = is_wp_error( $list ) ? $list : ( isset( $list['values'] ) ? $list['values'] : array() );
 				break;
 			case 'gitea':
-				$list = $this->get( '/commits', array( 'sha' => $branch, 'limit' => (string) $limit, 'stat' => 'false' ) );
+				$list = $this->get( '/commits', array( 'sha' => $branch, 'limit' => (string) $limit, 'page' => (string) $page, 'stat' => 'false' ) );
 				break;
 			default:
-				$list = $this->get( '/commits', array( 'sha' => $branch, 'per_page' => (string) $limit ) );
+				$list = $this->get( '/commits', array( 'sha' => $branch, 'per_page' => (string) $limit, 'page' => (string) $page ) );
 		}
 		if ( is_wp_error( $list ) ) {
 			return $list;
@@ -455,21 +455,21 @@ class Git_Pilot_Provider {
 	}
 
 	/** Branch or tag names with their head SHA. $kind = branches|tags. */
-	public function refs( $kind = 'branches', $limit = 50 ) {
+	public function refs( $kind = 'branches', $limit = 50, $page = 1 ) {
 		$kind = 'tags' === $kind ? 'tags' : 'branches';
 		switch ( $this->provider ) {
 			case 'gitlab':
-				$list = $this->get( '/repository/' . $kind, array( 'per_page' => (string) $limit ) );
+				$list = $this->get( '/repository/' . $kind, array( 'per_page' => (string) $limit, 'page' => (string) $page ) );
 				break;
 			case 'bitbucket':
-				$list = $this->get( '/refs/' . $kind, array( 'pagelen' => (string) $limit, 'sort' => '-target.date' ) );
+				$list = $this->get( '/refs/' . $kind, array( 'pagelen' => (string) $limit, 'page' => (string) $page, 'sort' => '-target.date' ) );
 				$list = is_wp_error( $list ) ? $list : ( isset( $list['values'] ) ? $list['values'] : array() );
 				break;
 			case 'gitea':
-				$list = $this->get( '/' . $kind, array( 'limit' => (string) $limit ) );
+				$list = $this->get( '/' . $kind, array( 'limit' => (string) $limit, 'page' => (string) $page ) );
 				break;
 			default:
-				$list = $this->get( '/' . $kind, array( 'per_page' => (string) $limit ) );
+				$list = $this->get( '/' . $kind, array( 'per_page' => (string) $limit, 'page' => (string) $page ) );
 		}
 		if ( is_wp_error( $list ) ) {
 			return $list;

@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.9.0
+Stable tag: 1.10.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,10 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.10.0 =
+* Branches, commits, tags and local backups are on one page, branches first. Each list shows 5 rows with a "Load more" button.
+* After deploying or restoring you return to the package list.
 
 = 1.9.0 =
 * "Add from a link" on the Packages screen: paste a public or private repository link and it is added and installed with your saved token.

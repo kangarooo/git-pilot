@@ -12,6 +12,9 @@ class Git_Pilot_Admin {
 
 	const PAGE = 'git-pilot';
 
+	/** Branches, commits or tags fetched per request on the versions page. */
+	const PER_PAGE = 30;
+
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
 		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'self_update', 'app_start', 'app_remove', 'host_token', 'hook', 'quick_add' );
@@ -23,6 +26,7 @@ class Git_Pilot_Admin {
 		add_action( 'wp_ajax_git_pilot_token_page', array( __CLASS__, 'ajax_token_page' ) );
 		add_action( 'wp_ajax_git_pilot_repos', array( __CLASS__, 'ajax_repos' ) );
 		add_action( 'wp_ajax_git_pilot_browse', array( __CLASS__, 'ajax_browse' ) );
+		add_action( 'wp_ajax_git_pilot_more', array( __CLASS__, 'ajax_more' ) );
 		add_action( 'admin_post', array( __CLASS__, 'github_return' ) ); // GitHub comes back to admin-post.php without an action.
 		add_action( 'after_plugin_row', array( __CLASS__, 'plugin_row' ) );
 		add_filter( 'plugin_row_meta', array( __CLASS__, 'plugin_meta' ), 10, 2 );
@@ -273,9 +277,8 @@ class Git_Pilot_Admin {
 		$res['message'] .= '' !== $res['version'] ? ' — version ' . $res['version'] : '';
 		Git_Pilot_Store::patch( $id, array( 'pinned' => $pin ? $res['sha'] : '' ) );
 		self::back(
-			sprintf( 'Deployed %s (%s)%s.', substr( $res['sha'], 0, 7 ), esc_html( $res['message'] ), $pin ? ' and pinned: auto-pull will wait until you unpin' : '' ),
-			'success',
-			array( 'view' => 'versions', 'id' => $id )
+			sprintf( '%s: deployed %s (%s)%s.', Git_Pilot_Store::get( $id )['slug'], substr( $res['sha'], 0, 7 ), esc_html( $res['message'] ), $pin ? ' and pinned: auto-pull will wait until you unpin' : '' ),
+			'success'
 		);
 	}
 
@@ -304,7 +307,7 @@ class Git_Pilot_Admin {
 			self::back( $res->get_error_message(), 'error', array( 'view' => 'versions', 'id' => $id ) );
 		}
 		Git_Pilot_Store::patch( $id, array( 'pinned' => (string) Git_Pilot_Store::get( $id )['deployed_sha'] ) );
-		self::back( 'Backup restored and pinned, so auto-pull will not overwrite it. Unpin when ready.', 'success', array( 'view' => 'versions', 'id' => $id ) );
+		self::back( 'Backup restored and pinned, so auto-pull will not overwrite it. Unpin when ready.' );
 	}
 
 	public static function action_check() {
@@ -747,7 +750,7 @@ class Git_Pilot_Admin {
 			.git-pilot code.gp-sha{font-size:12px}.git-pilot .gp-badge{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;background:#f0f0f1;margin-left:4px}
 			.git-pilot .gp-pinned{background:#2271b1;color:#fff}.git-pilot .gp-ok{background:#00a32a;color:#fff}.git-pilot .gp-pending{background:#dba617}.git-pilot .gp-err{color:#b32d2e}
 			.git-pilot .gp-hook{font-family:monospace;width:100%;max-width:640px}.git-pilot .gp-box{background:#fff;border:1px solid #c3c4c7;padding:12px 16px;margin:16px 0;max-width:1100px}
-			.git-pilot .gp-current{background:#edfaef}.git-pilot table.widefat td{vertical-align:middle}.git-pilot .gp-inline{display:inline}
+			.git-pilot .gp-current{background:#edfaef}.git-pilot table.widefat td{vertical-align:middle}.git-pilot .gp-inline{display:inline}.git-pilot .gp-section{scroll-margin-top:40px;margin-top:24px}.git-pilot .gp-section h2 small{font-weight:400}.git-pilot .gp-load-error{color:#b32d2e}
 		</style>
 		<?php
 	}
@@ -802,9 +805,10 @@ class Git_Pilot_Admin {
 			$modes = array( 'auto' => 'on push', 'approve' => 'needs approval', 'off' => 'off' );
 			echo '</td><td>' . esc_html( $modes[ $p['mode'] ] ) . ( $p['poll'] ? '<br><small>+ polling</small>' : '' ) . '</td><td>';
 			printf( '<a class="button button-primary" href="%s">Deploy latest</a> ', esc_url( self::action_url( 'deploy', array( 'id' => $p['id'] ) ) ) );
-			printf( '<a class="button" href="%s">Commits</a> ', esc_url( self::url( array( 'view' => 'versions', 'id' => $p['id'], 'tab' => 'commits' ) ) ) );
-			printf( '<a class="button" href="%s">Branches</a> ', esc_url( self::url( array( 'view' => 'versions', 'id' => $p['id'], 'tab' => 'branches' ) ) ) );
-			printf( '<a class="button" href="%s">Tags</a> ', esc_url( self::url( array( 'view' => 'versions', 'id' => $p['id'], 'tab' => 'tags' ) ) ) );
+			$versions = self::url( array( 'view' => 'versions', 'id' => $p['id'] ) );
+			foreach ( array( 'branches' => 'Branches', 'commits' => 'Commits', 'tags' => 'Tags' ) as $k => $l ) {
+				printf( '<a class="button" href="%s">%s</a> ', esc_url( $versions . '#gp-' . $k ), esc_html( $l ) );
+			}
 			printf( '<a class="button" href="%s">Check</a> ', esc_url( self::action_url( 'check', array( 'id' => $p['id'] ) ) ) );
 			printf( '<a class="button" href="%s">Edit</a>', esc_url( self::url( array( 'view' => 'edit', 'id' => $p['id'] ) ) ) );
 			echo '</td></tr>';
@@ -1060,7 +1064,6 @@ class Git_Pilot_Admin {
 		}
 		$prov   = Git_Pilot_Provider::for_package( $p, true );
 		$branch = sanitize_text_field( isset( $_GET['branch'] ) ? wp_unslash( $_GET['branch'] ) : Git_Pilot_Store::branch_for( $p ) ); // phpcs:ignore WordPress.Security.NonceVerification
-		$tab    = sanitize_key( isset( $_GET['tab'] ) ? wp_unslash( $_GET['tab'] ) : 'commits' ); // phpcs:ignore WordPress.Security.NonceVerification
 
 		echo '<div class="gp-box"><h2 style="margin-top:0">' . esc_html( $p['slug'] ) . ' <small>' . esc_html( $p['repo'] ) . '</small></h2>';
 		if ( $p['deployed_sha'] ) {
@@ -1111,77 +1114,154 @@ class Git_Pilot_Admin {
 		<?php
 		echo '</div>';
 
-		$tabs = array( 'commits' => 'Commits', 'tags' => 'Tags', 'branches' => 'Branches', 'backups' => 'Local backups' );
-		echo '<h2 class="nav-tab-wrapper">';
-		foreach ( $tabs as $k => $l ) {
-			printf( '<a class="nav-tab%s" href="%s">%s</a>', $k === $tab ? ' nav-tab-active' : '', esc_url( self::url( array( 'view' => 'versions', 'id' => $id, 'tab' => $k ) ) ), esc_html( $l ) );
-		}
-		echo '</h2>';
-
-		if ( 'backups' === $tab ) {
-			$backups = Git_Pilot_Deployer::backups( $p );
-			if ( ! $backups ) {
-				echo '<p>No local backups yet. One is kept each time a deploy replaces the previous version.</p>';
-				return;
-			}
-			echo '<table class="widefat striped"><thead><tr><th>Saved</th><th>Commit</th><th></th></tr></thead><tbody>';
-			foreach ( $backups as $b ) {
-				printf(
-					'<tr><td>%s</td><td><code>%s</code></td><td><a class="button" href="%s" onclick="return confirm(\'Restore this backup?\')">Restore</a></td></tr>',
-					esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', $b['time'] ), 'Y-m-d H:i' ) ),
-					esc_html( $b['sha'] ? substr( $b['sha'], 0, 7 ) : 'unknown' ),
-					esc_url( self::action_url( 'restore', array( 'id' => $id, 'backup' => $b['name'] ) ) )
-				);
-			}
-			echo '</tbody></table>';
-			return;
-		}
-
-		if ( 'tags' === $tab || 'branches' === $tab ) {
-			$refs = $prov->refs( $tab );
-			if ( is_wp_error( $refs ) ) {
-				echo '<div class="notice notice-error inline"><p>' . esc_html( $refs->get_error_message() ) . '</p></div>';
-				return;
-			}
-			echo '<table class="widefat striped"><thead><tr><th>Name</th><th>Commit</th><th></th></tr></thead><tbody>';
-			foreach ( $refs as $r ) {
-				$current = $r['sha'] && $r['sha'] === $p['deployed_sha'];
-				echo '<tr' . ( $current ? ' class="gp-current"' : '' ) . '><td><strong>' . esc_html( $r['name'] ) . '</strong>' . ( $current ? ' <span class="gp-badge">running</span>' : '' ) . '</td><td><code>' . esc_html( substr( $r['sha'], 0, 7 ) ) . '</code></td><td>';
-				self::deploy_button( $id, $r['name'] );
-				if ( 'branches' === $tab ) {
-					printf( ' <a class="button-link" href="%s">commits</a>', esc_url( self::url( array( 'view' => 'versions', 'id' => $id, 'tab' => 'commits', 'branch' => $r['name'] ) ) ) );
+		// Everything on one page. Each list shows 5 rows; "Load more" reveals the rest, then fetches the next page.
+		$tracked  = Git_Pilot_Store::branch_for( $p );
+		$commits  = $prov->commits( $branch, self::PER_PAGE );
+		$branches = $prov->refs( 'branches', self::PER_PAGE );
+		$tags     = $prov->refs( 'tags', self::PER_PAGE );
+		$more_b   = ! is_wp_error( $branches ) && count( $branches ) >= self::PER_PAGE;
+		if ( ! is_wp_error( $branches ) ) {
+			// The followed branch goes first, even when the host lists it far down.
+			$first = array();
+			foreach ( $branches as $k => $r ) {
+				if ( $r['name'] === $tracked ) {
+					$first = array( $r );
+					unset( $branches[ $k ] );
 				}
-				echo '</td></tr>';
 			}
-			echo '</tbody></table>';
-			return;
+			if ( ! $first && $more_b && $branch === $tracked && ! is_wp_error( $commits ) && $commits ) {
+				$first = array( array( 'name' => $tracked, 'sha' => $commits[0]['sha'] ) );
+			}
+			$branches = array_merge( $first, array_values( $branches ) );
 		}
+		self::version_section( $p, 'branches', 'Branches', array( 'Name', 'Commit', '' ), $branches, $more_b );
+		self::version_section( $p, 'commits', 'Commits', array( 'Commit', 'Message', 'Author', 'Date', '' ), $commits, ! is_wp_error( $commits ) && count( $commits ) >= self::PER_PAGE, $branch );
+		self::version_section( $p, 'tags', 'Tags', array( 'Name', 'Commit', '' ), $tags, ! is_wp_error( $tags ) && count( $tags ) >= self::PER_PAGE );
+		self::version_section( $p, 'backups', 'Local backups', array( 'Saved', 'Commit', '' ), Git_Pilot_Deployer::backups( $p ), false );
+		?>
+		<script>
+		document.querySelectorAll('.git-pilot .gp-load').forEach(function(btn){
+			var body=btn.closest('.gp-section').querySelector('tbody'),err=btn.nextElementSibling;
+			function reveal(){
+				var h=body.querySelectorAll('tr[hidden]');
+				for(var i=0;i<h.length&&i<10;i++)h[i].hidden=false;
+				if(h.length<=10&&btn.dataset.more!=='1')btn.hidden=true;
+				return h.length;
+			}
+			btn.addEventListener('click',function(){
+				err.textContent='';
+				if(reveal())return;
+				btn.disabled=true;
+				var d=new FormData();
+				d.append('action','git_pilot_more');d.append('_wpnonce',<?php echo wp_json_encode( wp_create_nonce( 'git_pilot_more' ) ); ?>);
+				d.append('id',<?php echo wp_json_encode( $id ); ?>);d.append('kind',btn.dataset.kind);d.append('branch',btn.dataset.branch);d.append('page',+btn.dataset.page+1);
+				fetch(ajaxurl,{method:'POST',credentials:'same-origin',body:d}).then(function(r){return r.json();}).then(function(r){
+					if(!r.success)throw new Error(r.data||'Could not load more.');
+					btn.dataset.page=+btn.dataset.page+1;btn.dataset.more=r.data.more?'1':'';
+					body.insertAdjacentHTML('beforeend',r.data.html);reveal();
+				}).catch(function(e){err.textContent=e.message;}).then(function(){btn.disabled=false;});
+			});
+		});
+		</script>
+		<?php
+	}
 
-		$commits = $prov->commits( $branch, 30 );
-		printf( '<p>Branch <strong>%s</strong> — newest first. Pick any commit to deploy it (that is also how you roll back).</p>', esc_html( $branch ) );
-		if ( is_wp_error( $commits ) ) {
-			echo '<div class="notice notice-error inline"><p>' . esc_html( $commits->get_error_message() ) . '</p></div>';
+	/** One list on the versions page: 5 rows visible, the rest behind "Load more". */
+	private static function version_section( $p, $kind, $title, array $heads, $items, $more, $branch = '' ) {
+		printf( '<div class="gp-section" id="gp-%s"><h2>%s%s</h2>', esc_attr( $kind ), esc_html( $title ), '' !== $branch ? ' <small>on ' . esc_html( $branch ) . ', newest first</small>' : '' );
+		if ( is_wp_error( $items ) ) {
+			echo '<div class="notice notice-error inline"><p>' . esc_html( $items->get_error_message() ) . '</p></div></div>';
 			return;
 		}
-		echo '<table class="widefat striped"><thead><tr><th>Commit</th><th>Message</th><th>Author</th><th>Date</th><th></th></tr></thead><tbody>';
-		foreach ( $commits as $c ) {
-			$current = $c['sha'] === $p['deployed_sha'];
-			printf(
-				'<tr%s><td><a href="%s" target="_blank" rel="noopener"><code>%s</code></a></td><td>%s%s</td><td>%s</td><td>%s</td><td>',
-				$current ? ' class="gp-current"' : '',
-				esc_url( $c['url'] ),
-				esc_html( $c['short'] ),
-				esc_html( $c['message'] ),
-				$current ? ' <span class="gp-badge">running</span>' : '',
-				esc_html( $c['author'] ),
-				esc_html( $c['date'] ? human_time_diff( strtotime( $c['date'] ) ) . ' ago' : '' )
-			);
-			if ( ! $current ) {
-				self::deploy_button( $id, $c['sha'] );
-			}
-			echo '</td></tr>';
+		if ( ! $items ) {
+			echo '<p>' . ( 'backups' === $kind ? 'No local backups yet. One is kept each time a deploy replaces the previous version.' : 'None in this repository.' ) . '</p></div>';
+			return;
 		}
+		echo '<table class="widefat striped"><thead><tr>';
+		foreach ( $heads as $h ) {
+			echo '<th>' . esc_html( $h ) . '</th>';
+		}
+		echo '</tr></thead><tbody>';
+		self::version_rows( $p, $kind, $items, 5 );
 		echo '</tbody></table>';
+		if ( $more || count( $items ) > 5 ) {
+			printf( '<p><button type="button" class="button gp-load" data-kind="%s" data-branch="%s" data-page="1" data-more="%s">Load more</button> <span class="gp-load-error" role="alert"></span></p>', esc_attr( $kind ), esc_attr( $branch ), $more ? '1' : '' );
+		}
+		echo '</div>';
+	}
+
+	/** Table rows for branches, commits, tags or backups; rows after $visible start hidden. */
+	private static function version_rows( $p, $kind, array $items, $visible ) {
+		$id      = $p['id'];
+		$tracked = Git_Pilot_Store::branch_for( $p );
+		foreach ( array_values( $items ) as $n => $r ) {
+			$current = 'backups' !== $kind && $r['sha'] && $r['sha'] === $p['deployed_sha'];
+			$running = $current ? ' <span class="gp-badge">running</span>' : '';
+			echo '<tr' . ( $current ? ' class="gp-current"' : '' ) . ( $n >= $visible ? ' hidden' : '' ) . '>';
+			if ( 'backups' === $kind ) {
+				printf(
+					'<td>%s</td><td><code>%s</code></td><td><a class="button" href="%s" onclick="return confirm(\'Restore this backup?\')">Restore</a></td>',
+					esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', $r['time'] ), 'Y-m-d H:i' ) ),
+					esc_html( $r['sha'] ? substr( $r['sha'], 0, 7 ) : 'unknown' ),
+					esc_url( self::action_url( 'restore', array( 'id' => $id, 'backup' => $r['name'] ) ) )
+				);
+			} elseif ( 'commits' === $kind ) {
+				printf(
+					'<td><a href="%s" target="_blank" rel="noopener"><code>%s</code></a></td><td>%s%s</td><td>%s</td><td>%s</td><td>',
+					esc_url( $r['url'] ),
+					esc_html( $r['short'] ),
+					esc_html( $r['message'] ),
+					$running, // phpcs:ignore WordPress.Security.EscapeOutput -- fixed markup.
+					esc_html( $r['author'] ),
+					esc_html( $r['date'] ? human_time_diff( strtotime( $r['date'] ) ) . ' ago' : '' )
+				);
+				if ( ! $current ) {
+					self::deploy_button( $id, $r['sha'] );
+				}
+				echo '</td>';
+			} else {
+				$follow = 'branches' === $kind && $r['name'] === $tracked ? ' <span class="gp-badge">followed</span>' : '';
+				echo '<td><strong>' . esc_html( $r['name'] ) . '</strong>' . $follow . $running . '</td><td><code>' . esc_html( substr( $r['sha'], 0, 7 ) ) . '</code></td><td>'; // phpcs:ignore WordPress.Security.EscapeOutput -- fixed markup.
+				self::deploy_button( $id, $r['name'] );
+				if ( 'branches' === $kind ) {
+					printf( ' <a class="button-link" href="%s">show commits</a>', esc_url( self::url( array( 'view' => 'versions', 'id' => $id, 'branch' => rawurlencode( $r['name'] ) ) ) . '#gp-commits' ) );
+				}
+				echo '</td>';
+			}
+			echo '</tr>';
+		}
+	}
+
+	/** "Load more": the next page of branches, commits or tags as table rows. */
+	public static function ajax_more() {
+		check_ajax_referer( 'git_pilot_more' );
+		if ( ! current_user_can( self::cap() ) ) {
+			wp_send_json_error( 'Not allowed.', 403 );
+		}
+		$p    = Git_Pilot_Store::get( sanitize_key( self::req( 'id' ) ) );
+		$kind = sanitize_key( self::req( 'kind' ) );
+		if ( ! $p || ! in_array( $kind, array( 'branches', 'commits', 'tags' ), true ) ) {
+			wp_send_json_error( 'Unknown package or list.' );
+		}
+		$prov  = Git_Pilot_Provider::for_package( $p, true );
+		$page  = max( 2, (int) self::req( 'page' ) );
+		$items = 'commits' === $kind ? $prov->commits( sanitize_text_field( self::req( 'branch' ) ), self::PER_PAGE, $page ) : $prov->refs( $kind, self::PER_PAGE, $page );
+		if ( is_wp_error( $items ) ) {
+			wp_send_json_error( $items->get_error_message() );
+		}
+		$more = count( $items ) >= self::PER_PAGE;
+		if ( 'branches' === $kind ) {
+			$tracked = Git_Pilot_Store::branch_for( $p ); // Already shown first.
+			$items   = array_filter(
+				$items,
+				function ( $r ) use ( $tracked ) {
+					return $r['name'] !== $tracked;
+				}
+			);
+		}
+		ob_start();
+		self::version_rows( $p, $kind, $items, 0 );
+		wp_send_json_success( array( 'html' => ob_get_clean(), 'more' => $more ) );
 	}
 
 	/** GitHub tab: obtain a token, paste it, save it. */
