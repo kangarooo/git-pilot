@@ -261,8 +261,9 @@ class Git_Pilot_Admin {
 
 	public static function action_delete() {
 		self::guard( 'delete' );
-		Git_Pilot_Store::delete( sanitize_key( self::req( 'id' ) ) );
-		self::back( 'Package unlinked. Its files were left in place.' );
+		$pkg  = Git_Pilot_Store::get( sanitize_key( self::req( 'id' ) ) );
+		$hook = $pkg ? Git_Pilot_Bulk::unlink( $pkg ) : false;
+		self::back( 'Package unlinked. Its files were left in place.' . ( true === $hook ? ' Its webhook was removed from the repository.' : '' ) . ( is_wp_error( $hook ) ? ' Webhook could not be checked: ' . $hook->get_error_message() . '.' : '' ) );
 	}
 
 	public static function action_deploy() {
@@ -775,7 +776,7 @@ class Git_Pilot_Admin {
 			var b=e.submitter,n=b&&b.dataset.name?[b.dataset.name]:[].map.call(this.querySelectorAll('[name="ids[]"]:checked'),function(x){return x.dataset.name;});
 			if(!b||!n.length){e.preventDefault();if(b)alert('Tick at least one package first.');return;}
 			var del=b.name.indexOf('delete')===0;
-			if(!confirm(del?'Delete from this site, files included?\n\n'+n.join('\n')+'\n\nActive plugins are switched off first, and a plugin may remove its own data. The repository itself is not touched.':'Remove the link to Git?\n\n'+n.join('\n')+'\n\nThe files stay on the site but no longer update from Git.'))e.preventDefault();
+			if(!confirm(del?'Delete from this site, files included?\n\n'+n.join('\n')+'\n\nActive plugins are switched off first, and a plugin may remove its own data. In the repository only the webhook for this site is removed; the code is not touched.':'Remove the link to Git?\n\n'+n.join('\n')+'\n\nThe files stay on the site but no longer update from Git. The webhook in the repository is removed too.'))e.preventDefault();
 		});
 		</script>
 		<?php

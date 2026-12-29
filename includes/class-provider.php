@@ -276,6 +276,61 @@ class Git_Pilot_Provider {
 		return in_array( $pkg['provider'], array( 'github', 'gitlab', 'bitbucket' ), true );
 	}
 
+	private static function hooks_path( array $pkg ) {
+		switch ( $pkg['provider'] ) {
+			case 'gitlab':
+				return '/projects/' . rawurlencode( $pkg['repo'] ) . '/hooks';
+			case 'bitbucket':
+				return '/repositories/' . $pkg['repo'] . '/hooks';
+			default:
+				return '/repos/' . $pkg['repo'] . '/hooks';
+		}
+	}
+
+	/** Ids of the repository's webhooks that call exactly this address. */
+	private static function find_webhooks( array $pkg, $url, $token ) {
+		$p   = $pkg['provider'];
+		$res = self::call( $p, $pkg['host'], 'GET', self::hooks_path( $pkg ) . ( 'bitbucket' === $p ? '?pagelen=100' : '?per_page=100' ), $token );
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		$ids = array();
+		foreach ( 'bitbucket' === $p ? ( isset( $res['values'] ) ? $res['values'] : array() ) : $res as $hook ) {
+			if ( $url === ( 'github' === $p ? ( isset( $hook['config']['url'] ) ? $hook['config']['url'] : '' ) : $hook['url'] ) ) {
+				$ids[] = 'bitbucket' === $p ? $hook['uuid'] : (int) $hook['id'];
+			}
+		}
+		return $ids;
+	}
+
+	/**
+	 * Remove this package's webhook at the git host. Other webhooks, other sites' included, are left alone.
+	 *
+	 * @return bool|WP_Error True = removed, false = there was none.
+	 */
+	public static function remove_webhook( array $pkg, $url ) {
+		$label = self::labels()[ $pkg['provider'] ];
+		$token = Git_Pilot_Store::token_for( $pkg );
+		if ( ! self::can_webhook( $pkg ) || '' === $token ) {
+			return new WP_Error( 'git_pilot_hook', 'no ' . $label . ' token that can manage webhooks' );
+		}
+		$ids = self::find_webhooks( $pkg, $url, $token );
+		$res = $ids;
+		if ( ! is_wp_error( $ids ) ) {
+			foreach ( $ids as $id ) {
+				$res = self::call( $pkg['provider'], $pkg['host'], 'DELETE', self::hooks_path( $pkg ) . '/' . rawurlencode( $id ), $token );
+				if ( is_wp_error( $res ) && 404 !== self::status_of( $res ) ) {
+					break;
+				}
+				$res = true;
+			}
+		}
+		if ( in_array( self::status_of( $res ), array( 401, 403, 404 ), true ) ) {
+			return new WP_Error( 'git_pilot_hook', 'the ' . $label . ' token may not manage webhooks' );
+		}
+		return is_wp_error( $res ) ? $res : (bool) $ids;
+	}
+
 	/** Create this package's webhook at the git host, or update the one already there. True or WP_Error. */
 	public static function ensure_webhook( array $pkg, $url ) {
 		$p     = $pkg['provider'];
@@ -286,8 +341,6 @@ class Git_Pilot_Provider {
 		}
 		$tags = 'tag' === $pkg['track'];
 		if ( 'gitlab' === $p ) {
-			$path   = '/projects/' . rawurlencode( $pkg['repo'] ) . '/hooks';
-			$query  = '?per_page=100';
 			$update = 'PUT';
 			$body   = array(
 				'url'                     => $url,
@@ -297,8 +350,6 @@ class Git_Pilot_Provider {
 				'enable_ssl_verification' => true,
 			);
 		} elseif ( 'bitbucket' === $p ) {
-			$path   = '/repositories/' . $pkg['repo'] . '/hooks';
-			$query  = '?pagelen=100';
 			$update = 'PUT';
 			$body   = array(
 				'description' => 'Git Pilot',
@@ -308,8 +359,6 @@ class Git_Pilot_Provider {
 				'events'      => array( 'repo:push' ),
 			);
 		} else {
-			$path   = '/repos/' . $pkg['repo'] . '/hooks';
-			$query  = '?per_page=100';
 			$update = 'PATCH';
 			$body   = array(
 				'name'   => 'web',
@@ -323,14 +372,10 @@ class Git_Pilot_Provider {
 				),
 			);
 		}
-		$res = self::call( $p, $pkg['host'], 'GET', $path . $query, $token );
+		$path = self::hooks_path( $pkg );
+		$res  = self::find_webhooks( $pkg, $url, $token );
 		if ( ! is_wp_error( $res ) ) {
-			$old = null;
-			foreach ( 'bitbucket' === $p ? ( isset( $res['values'] ) ? $res['values'] : array() ) : $res as $hook ) {
-				if ( $url === ( 'github' === $p ? ( isset( $hook['config']['url'] ) ? $hook['config']['url'] : '' ) : $hook['url'] ) ) {
-					$old = 'bitbucket' === $p ? $hook['uuid'] : (int) $hook['id'];
-				}
-			}
+			$old = $res ? end( $res ) : null;
 			if ( null !== $old && 'github' === $p ) {
 				unset( $body['name'] );
 			}

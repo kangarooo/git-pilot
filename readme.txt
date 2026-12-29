@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.11.0
+Stable tag: 1.12.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,9 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.12.0 =
+* "Remove link" and "Delete" also remove this site's webhook from the GitHub, GitLab or Bitbucket repository.
 
 = 1.11.0 =
 * Install several repositories at once: paste many links, or tick them in your GitHub, Bitbucket or GitLab list, with search by name.

@@ -191,6 +191,8 @@ class Git_Pilot_Bulk {
 		}
 		$done   = array();
 		$failed = array();
+		$hooks  = array();
+		$kept   = array();
 		foreach ( array_unique( $ids ) as $id ) {
 			$pkg = Git_Pilot_Store::get( $id );
 			if ( ! $pkg ) {
@@ -201,7 +203,12 @@ class Git_Pilot_Bulk {
 				$failed[] = $pkg['slug'] . ' (' . $res->get_error_message() . ')';
 				continue;
 			}
-			Git_Pilot_Store::delete( $id );
+			$hook = self::unlink( $pkg );
+			if ( true === $hook ) {
+				$hooks[] = $pkg['slug'];
+			} elseif ( is_wp_error( $hook ) ) {
+				$kept[] = $pkg['repo'] . ' (' . $hook->get_error_message() . ')';
+			}
 			$done[] = $pkg['slug'];
 		}
 		if ( ! $done && ! $failed ) {
@@ -211,10 +218,27 @@ class Git_Pilot_Bulk {
 		if ( $done ) {
 			$msg = $delete ? 'Deleted from this site: ' . implode( ', ', $done ) . '.' : 'Link removed: ' . implode( ', ', $done ) . '. The files were left in place and no longer update from Git.';
 		}
+		if ( $hooks ) {
+			$msg .= ' Webhook removed from the repository: ' . implode( ', ', $hooks ) . '.';
+		}
+		if ( $kept ) {
+			$msg .= ' Webhook could not be checked: ' . implode( '; ', $kept ) . '. If the repository settings list a webhook for this site, delete it there. It no longer does anything.';
+		}
 		if ( $failed ) {
 			$msg .= ' Not deleted: ' . implode( '; ', $failed ) . '.';
 		}
 		Git_Pilot_Admin::back( trim( $msg ), $failed ? 'error' : 'success' );
+	}
+
+	/**
+	 * Take a package off the list and its webhook off the repository. A webhook problem never blocks the removal.
+	 *
+	 * @return bool|WP_Error See Git_Pilot_Provider::remove_webhook().
+	 */
+	public static function unlink( array $pkg ) {
+		$hook = Git_Pilot_Provider::remove_webhook( $pkg, Git_Pilot_Webhook::url( $pkg ) );
+		Git_Pilot_Store::delete( $pkg['id'] );
+		return $hook;
 	}
 
 	/** @return true|WP_Error */
