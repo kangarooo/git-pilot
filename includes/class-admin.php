@@ -14,13 +14,14 @@ class Git_Pilot_Admin {
 
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
-		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'self_update', 'app_start', 'app_remove', 'github_token' );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'self_update', 'app_start', 'app_remove', 'github_token', 'hook' );
 		foreach ( $actions as $a ) {
 			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
 		}
 		add_action( 'wp_ajax_git_pilot_device_start', array( __CLASS__, 'ajax_device_start' ) );
 		add_action( 'wp_ajax_git_pilot_device_poll', array( __CLASS__, 'ajax_device_poll' ) );
 		add_action( 'wp_ajax_git_pilot_token_page', array( __CLASS__, 'ajax_token_page' ) );
+		add_action( 'wp_ajax_git_pilot_repos', array( __CLASS__, 'ajax_repos' ) );
 		add_action( 'wp_ajax_git_pilot_browse', array( __CLASS__, 'ajax_browse' ) );
 		add_action( 'admin_post', array( __CLASS__, 'github_return' ) ); // GitHub comes back to admin-post.php without an action.
 		add_action( 'after_plugin_row', array( __CLASS__, 'plugin_row' ) );
@@ -223,6 +224,11 @@ class Git_Pilot_Admin {
 		// Check access straight away so a wrong repo or missing token shows up now, not at deploy time.
 		$probe = Git_Pilot_Provider::for_package( $pkg, true )->resolve( Git_Pilot_Store::branch_for( $pkg ) );
 		$pkg   = Git_Pilot_Store::save( $pkg );
+		if ( ! empty( $input['hook'] ) && ! is_wp_error( $probe ) && 'github' === $pkg['provider'] && '' === $pkg['host'] && '' !== Git_Pilot_Store::token_for( $pkg ) ) {
+			$hook       = Git_Pilot_Provider::ensure_github_webhook( $pkg, Git_Pilot_Webhook::url( $pkg ) );
+			$type_note .= is_wp_error( $hook ) ? ' Webhook not set up: ' . $hook->get_error_message() : '';
+			$hook_note  = is_wp_error( $hook ) ? '' : ' Webhook set up on GitHub.';
+		}
 		if ( ! empty( $token_added ) ) {
 			Git_Pilot_Self_Update::token_added();
 		}
@@ -234,7 +240,7 @@ class Git_Pilot_Admin {
 		self::back(
 			( $exists && ! $pkg['deployed_sha']
 				? sprintf( 'Saved %s. That folder already exists; the first deploy will replace it (a backup is kept). Latest commit: %s', $what, $probe['short'] . ' ' . $probe['message'] )
-				: sprintf( 'Saved %s. Latest commit on %s: %s %s', $what, Git_Pilot_Store::branch_for( $pkg ), $probe['short'], $probe['message'] ) ) . $type_note,
+				: sprintf( 'Saved %s. Latest commit on %s: %s %s', $what, Git_Pilot_Store::branch_for( $pkg ), $probe['short'], $probe['message'] ) ) . ( isset( $hook_note ) ? $hook_note : '' ) . $type_note,
 			'' === $type_note ? 'success' : 'warning',
 			array( 'view' => 'versions', 'id' => $pkg['id'] )
 		);
@@ -326,11 +332,38 @@ class Git_Pilot_Admin {
 		self::back( 0 === $n ? 'Everything is on the latest version.' : sprintf( '%d package(s) have an update available.', $n ), 0 === $n ? 'success' : 'warning' );
 	}
 
+	/** Create or update the webhook on GitHub. */
+	public static function action_hook() {
+		self::guard( 'hook' );
+		$id  = sanitize_key( self::req( 'id' ) );
+		$pkg = Git_Pilot_Store::get( $id );
+		$res = $pkg ? Git_Pilot_Provider::ensure_github_webhook( $pkg, Git_Pilot_Webhook::url( $pkg ) ) : new WP_Error( 'git_pilot_hook', 'Unknown package.' );
+		if ( is_wp_error( $res ) ) {
+			self::back( 'Webhook not set up. ' . $res->get_error_message(), 'error', array( 'view' => 'edit', 'id' => $id ) );
+		}
+		self::back( 'Webhook is set up on GitHub. A push now updates this site straight away.', 'success', array( 'view' => 'edit', 'id' => $id ) );
+	}
+
+	/** "Pick from GitHub": the repositories the saved GitHub token can see. */
+	public static function ajax_repos() {
+		check_ajax_referer( 'git_pilot_browse' );
+		if ( ! current_user_can( self::cap() ) ) {
+			wp_send_json_error( 'forbidden', 403 );
+		}
+		$tokens = Git_Pilot_Store::settings()['tokens'];
+		$token  = isset( $tokens['github.com'] ) ? Git_Pilot_Crypto::decrypt( $tokens['github.com'] ) : '';
+		if ( '' === $token ) {
+			wp_send_json_error( 'No GitHub token saved yet. Open the GitHub tab and press "Obtain a GitHub token".' );
+		}
+		$list = Git_Pilot_Provider::github_repos( $token );
+		is_wp_error( $list ) ? wp_send_json_error( $list->get_error_message() ) : wp_send_json_success( $list );
+	}
+
 	public static function action_new_secret() {
 		self::guard( 'new_secret' );
 		$id = sanitize_key( self::req( 'id' ) );
 		Git_Pilot_Store::patch( $id, array( 'secret' => wp_generate_password( 40, false, false ) ) );
-		self::back( 'New webhook secret created. Update it at your git host.', 'warning', array( 'view' => 'edit', 'id' => $id ) );
+		self::back( 'New webhook secret created. Press "Set up webhook on GitHub" again, or update it at your git host.', 'warning', array( 'view' => 'edit', 'id' => $id ) );
 	}
 
 	public static function action_dismiss() {
@@ -398,20 +431,20 @@ class Git_Pilot_Admin {
 		if ( $created ) {
 			$app = Git_Pilot_GitHub_App::finish( $code, $state );
 			if ( is_wp_error( $app ) ) {
-				self::back( 'GitHub was not connected. ' . $app->get_error_message(), 'error', array( 'view' => 'settings' ) );
+				self::back( 'GitHub was not connected. ' . $app->get_error_message(), 'error', array( 'view' => 'github' ) );
 			}
 			Git_Pilot_Self_Update::token_added();
 			wp_redirect( Git_Pilot_GitHub_App::install_url( $app ) ); // phpcs:ignore WordPress.Security.SafeRedirect -- github.com.
 			exit;
 		}
 		Git_Pilot_GitHub_App::forget();
-		self::back( 'GitHub is connected. The repositories you chose now work without a token.', 'success', array( 'view' => 'settings' ) );
+		self::back( 'GitHub is connected. The repositories you chose now work without a token.', 'success', array( 'view' => 'github' ) );
 	}
 
 	public static function action_app_remove() {
 		self::guard( 'app_remove' );
 		Git_Pilot_GitHub_App::remove( (int) self::req( 'app' ) );
-		self::back( 'GitHub connection removed from this site. You can also delete the app on GitHub: Settings → Developer settings → GitHub Apps.', 'success', array( 'view' => 'settings' ) );
+		self::back( 'GitHub connection removed from this site. You can also delete the app on GitHub: Settings → Developer settings → GitHub Apps.', 'success', array( 'view' => 'github' ) );
 	}
 
 	/** Pasted GitHub token: check it with GitHub, then save it for all repositories on github.com. */
@@ -419,20 +452,20 @@ class Git_Pilot_Admin {
 		self::guard( 'github_token' );
 		$token = trim( (string) self::req( 'token' ) );
 		if ( '' === $token ) {
-			self::back( 'Paste the token first.', 'error', array( 'view' => 'settings' ) );
+			self::back( 'Paste the token first.', 'error', array( 'view' => 'github' ) );
 		}
 		$login = Git_Pilot_Provider::github_login( $token );
 		if ( is_wp_error( $login ) && 'git_pilot_bad_token' === $login->get_error_code() ) {
-			self::back( 'Not saved. ' . $login->get_error_message(), 'error', array( 'view' => 'settings' ) );
+			self::back( 'Not saved. ' . $login->get_error_message(), 'error', array( 'view' => 'github' ) );
 		}
 		$settings                         = Git_Pilot_Store::settings();
 		$settings['tokens']['github.com'] = Git_Pilot_Crypto::encrypt( $token );
 		Git_Pilot_Store::save_settings( $settings );
 		Git_Pilot_Self_Update::token_added();
 		if ( is_wp_error( $login ) ) {
-			self::back( 'Token saved, but it could not be checked: ' . $login->get_error_message(), 'warning', array( 'view' => 'settings' ) );
+			self::back( 'Token saved, but it could not be checked: ' . $login->get_error_message(), 'warning', array( 'view' => 'github' ) );
 		}
-		self::back( sprintf( 'Token saved. Connected to GitHub as %s.', $login ), 'success', array( 'view' => 'settings' ) );
+		self::back( sprintf( 'Token saved. Connected to GitHub as %s.', $login ), 'success', array( 'view' => 'github' ) );
 	}
 
 	public static function action_disconnect() {
@@ -440,7 +473,7 @@ class Git_Pilot_Admin {
 		$settings = Git_Pilot_Store::settings();
 		unset( $settings['tokens'][ sanitize_text_field( self::req( 'host' ) ) ] );
 		Git_Pilot_Store::save_settings( $settings );
-		self::back( 'Token removed.', 'success', array( 'view' => 'settings' ) );
+		self::back( 'Token removed.', 'success', array( 'view' => 'github.com' === self::req( 'host' ) ? 'github' : 'settings' ) );
 	}
 
 	public static function action_self_check() {
@@ -571,6 +604,7 @@ class Git_Pilot_Admin {
 		$tabs = array(
 			'list'     => 'Packages',
 			'edit'     => 'Add package',
+			'github'   => 'GitHub',
 			'settings' => 'Settings',
 			'log'      => 'Log',
 		);
@@ -602,6 +636,9 @@ class Git_Pilot_Admin {
 			case 'versions':
 				self::screen_versions( $id );
 				break;
+			case 'github':
+				self::screen_github();
+				break;
 			case 'settings':
 				self::screen_settings();
 				break;
@@ -630,7 +667,7 @@ class Git_Pilot_Admin {
 	private static function screen_list() {
 		$all = Git_Pilot_Store::all();
 		if ( ! $all ) {
-			printf( '<div class="gp-box"><h2>No packages yet</h2><p>Link a plugin or theme to a Git repository. Public repositories need no login; private ones need an access token or the GitHub code sign-in (Settings).</p><p><a class="button button-primary" href="%s">Add package</a></p></div>', esc_url( self::url( array( 'view' => 'edit' ) ) ) );
+			printf( '<div class="gp-box"><h2>No packages yet</h2><p>Link a plugin or theme to a Git repository. Public repositories need no login; private ones need a token (GitHub tab).</p><p><a class="button button-primary" href="%s">Add package</a></p></div>', esc_url( self::url( array( 'view' => 'edit' ) ) ) );
 		}
 		$refreshed = 0;
 		printf( '<p style="margin-top:12px"><a class="button" href="%s">Check all for updates now</a></p>', esc_url( self::action_url( 'check_all' ) ) );
@@ -743,6 +780,8 @@ class Git_Pilot_Admin {
 			<table class="form-table" role="presentation">
 				<tr><th><label for="gp-url">Repository URL</label></th><td>
 					<input id="gp-url" name="pkg[repo_url]" type="text" class="regular-text code" required value="<?php echo esc_attr( $repo ); ?>" placeholder="https://github.com/owner/my-plugin">
+					<button type="button" class="button" id="gp-pick">Pick from GitHub</button>
+					<select id="gp-repos" hidden style="max-width:25em"></select> <span id="gp-pick-status" class="description"></span>
 					<p class="description">GitHub, GitLab, Bitbucket, Gitea, Forgejo or Codeberg, including self-hosted servers. Paste the address from your browser.</p>
 					<p><label>Host type for self-hosted URLs: <select id="gp-provider" name="pkg[provider]">
 					<?php foreach ( Git_Pilot_Provider::labels() as $k => $l ) : ?>
@@ -792,13 +831,16 @@ class Git_Pilot_Admin {
 						<label><input type="checkbox" name="pkg[token_clear]" value="1"> remove saved token</label>
 					<?php endif; ?>
 					<a class="button" id="gp-get-token" target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::token_page( $p['provider'], $p['host'], $p['repo'] ) ); ?>">Get a token</a>
-					<p class="description">Leave empty for public repositories, and for GitHub repositories connected in <a href="<?php echo esc_url( self::url( array( 'view' => 'settings' ) ) . '#gp-github' ); ?>">Settings → Connect GitHub automatically</a>. <em>Get a token</em> opens the right page for the repository above; the token needs read access to code. Stored encrypted.</p>
+					<p class="description">Leave empty for public repositories, and for GitHub repositories connected in <a href="<?php echo esc_url( self::url( array( 'view' => 'github' ) ) ); ?>">the GitHub tab</a>. <em>Get a token</em> opens the right page for the repository above; the token needs read access to code. Stored encrypted.</p>
 				</td></tr>
 				<tr><th>When you push</th><td>
 					<label><input type="radio" name="pkg[mode]" value="auto" <?php checked( $p['mode'], 'auto' ); ?>> Pull and deploy automatically</label><br>
 					<label><input type="radio" name="pkg[mode]" value="approve" <?php checked( $p['mode'], 'approve' ); ?>> Wait for my approval (shows "update waiting")</label><br>
 					<label><input type="radio" name="pkg[mode]" value="off" <?php checked( $p['mode'], 'off' ); ?>> Do nothing (manual deploys only)</label><br><br>
 					<label><input type="checkbox" name="pkg[poll]" value="1" <?php checked( $p['poll'] ); ?>> Also check for new commits on a schedule (works when the git host can't reach this site)</label>
+					<?php if ( $isnew ) : ?>
+						<br><label><input type="checkbox" name="pkg[hook]" value="1" checked> Set up the webhook on GitHub for me (needs a GitHub token)</label>
+					<?php endif; ?>
 				</td></tr>
 				<tr><th>Backups</th><td>
 					Keep <input name="pkg[keep_backups]" type="number" min="0" max="20" value="<?php echo esc_attr( $p['keep_backups'] ); ?>" class="small-text"> previous versions on the server for instant rollback.
@@ -853,6 +895,24 @@ class Git_Pilot_Admin {
 					out.innerHTML=h;
 				}).catch(function(e){status.textContent='';out.textContent=String(e);});
 			}
+			var pick=document.getElementById('gp-pick'),repos=document.getElementById('gp-repos'),pickStatus=document.getElementById('gp-pick-status');
+			if(pick){
+				pick.addEventListener('click',function(){
+					var f=new FormData();f.append('action','git_pilot_repos');f.append('_ajax_nonce',<?php echo wp_json_encode( wp_create_nonce( 'git_pilot_browse' ) ); ?>);
+					pickStatus.textContent='Loading…';
+					fetch(ajaxurl,{method:'POST',body:f,credentials:'same-origin'}).then(function(r){return r.json();}).then(function(r){
+						if(!r.success){pickStatus.textContent=r.data;return;}
+						pickStatus.textContent='';repos.textContent='';repos.add(new Option(r.data.length?'Choose a repository ('+r.data.length+')':'No repositories found',''));
+						r.data.forEach(function(x){var o=new Option(x.repo+(x.private?' (private)':''),x.repo);o.dataset.branch=x.branch;repos.add(o);});
+						repos.hidden=false;repos.focus();
+					}).catch(function(e){pickStatus.textContent=String(e);});
+				});
+				repos.addEventListener('change',function(){if(!repos.value){return;}
+					document.getElementById('gp-url').value='https://github.com/'+repos.value;
+					document.getElementById('gp-provider').value='github';
+					branch.value=repos.selectedOptions[0].dataset.branch;
+				});
+			}
 			var get=document.getElementById('gp-get-token');
 			if(get){get.addEventListener('click',function(){
 				get.href=ajaxurl+'?action=git_pilot_token_page&_ajax_nonce='+<?php echo wp_json_encode( wp_create_nonce( 'git_pilot_browse' ) ); ?>+'&provider='+encodeURIComponent(document.getElementById('gp-provider').value)+'&repo_url='+encodeURIComponent(document.getElementById('gp-url').value);
@@ -869,6 +929,9 @@ class Git_Pilot_Admin {
 		?>
 		<div class="gp-box">
 			<h2>Auto-pull on push (webhook)</h2>
+			<?php if ( 'github' === $p['provider'] && '' === $p['host'] ) : ?>
+				<p><a class="button button-primary" href="<?php echo esc_url( self::action_url( 'hook', array( 'id' => $p['id'] ) ) ); ?>">Set up webhook on GitHub</a> or add it by hand:</p>
+			<?php endif; ?>
 			<p><label>Payload URL<br><input class="gp-hook" readonly onclick="this.select()" value="<?php echo esc_attr( $url ); ?>"></label></p>
 			<p><label>Secret<br><input class="gp-hook" readonly onclick="this.select()" value="<?php echo esc_attr( $p['secret'] ); ?>"></label>
 			<a href="<?php echo esc_url( self::action_url( 'new_secret', array( 'id' => $p['id'] ) ) ); ?>">make a new secret</a></p>
@@ -1019,11 +1082,34 @@ class Git_Pilot_Admin {
 		echo '</tbody></table>';
 	}
 
-	private static function github_box( array $s ) {
-		$post = admin_url( 'admin-post.php' );
+	/** GitHub tab: obtain a token, paste it, save it. */
+	private static function screen_github() {
+		$s      = Git_Pilot_Store::settings();
+		$post   = admin_url( 'admin-post.php' );
+		$saved  = isset( $s['tokens']['github.com'] );
+		$signin = '' !== Git_Pilot_Device_Flow::client_id();
 		?>
 		<div class="gp-box" id="gp-github">
-			<h2>Connect GitHub for private repositories</h2>
+			<h2>GitHub token</h2>
+			<p>Needed for private repositories. Public ones work without it.</p>
+			<?php if ( $saved ) : ?>
+				<p><span class="gp-badge gp-ok">A GitHub token is saved</span> <a href="<?php echo esc_url( self::action_url( 'disconnect', array( 'host' => 'github.com' ) ) ); ?>" onclick="return confirm('Remove the saved GitHub token?')">remove</a></p>
+			<?php endif; ?>
+			<p><a class="button button-primary button-hero" id="gp-obtain" target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::quick_token_page() ); ?>">Obtain a GitHub token</a></p>
+			<?php if ( $signin ) : ?>
+				<p id="gp-device" class="description">You get a short code to enter on GitHub. Press <em>Authorize</em> there and the token is saved here by itself.</p>
+			<?php else : ?>
+				<p class="description">GitHub opens with everything filled in. Press the green <em>Generate token</em> button at the bottom, copy the token and paste it here:</p>
+			<?php endif; ?>
+			<form method="post" id="gp-paste" action="<?php echo esc_url( $post ); ?>">
+				<input type="hidden" name="action" value="git_pilot_github_token"><?php wp_nonce_field( 'git_pilot_github_token' ); ?>
+				<p><label for="gp-gh-token"><strong>GitHub token</strong></label><br>
+				<input id="gp-gh-token" name="token" type="password" class="regular-text code" autocomplete="new-password" placeholder="<?php echo $saved ? 'saved; paste a new one to replace it' : 'paste the token here'; ?>"> <button class="button button-primary">Save GitHub token</button></p>
+				<p class="description">Saved and checked as soon as you paste. This token can read <strong>and write</strong> all your repositories; a token made on GitHub's page also stops working on the expiry date shown there. Safer: a <a target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::token_page( 'github' ) ); ?>">read-only token for chosen repositories</a>, pasted in the same field.</p>
+			</form>
+		</div>
+		<div class="gp-box">
+			<h2>Or connect without a token</h2>
 			<?php
 			foreach ( Git_Pilot_GitHub_App::apps() as $app ) {
 				$on    = Git_Pilot_GitHub_App::installations( $app );
@@ -1042,27 +1128,44 @@ class Git_Pilot_Admin {
 			?>
 			<form method="post" action="<?php echo esc_url( $post ); ?>">
 				<input type="hidden" name="action" value="git_pilot_app_start"><?php wp_nonce_field( 'git_pilot_app_start' ); ?>
-				<p><button class="button button-primary">Connect GitHub automatically</button>
+				<p><button class="button">Connect GitHub automatically</button>
 				<label>&nbsp; Organization, if the repositories belong to one: <input name="org" class="code" size="18" placeholder="(my own account)"></label></p>
 				<p class="description">Nothing to copy. GitHub opens: press <em>Create GitHub App</em>, choose repositories, press <em>Install</em>, and you come back here connected. This site gets read-only access to the code you choose.</p>
 			</form>
-			<hr>
-			<h3>Or copy and paste a token</h3>
-			<form method="post" id="gp-paste" action="<?php echo esc_url( $post ); ?>">
-				<input type="hidden" name="action" value="git_pilot_github_token"><?php wp_nonce_field( 'git_pilot_github_token' ); ?>
-				<p>1. <a class="button button-primary" target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::quick_token_page() ); ?>">Get your GitHub token</a> &nbsp;GitHub opens with everything ticked. Scroll down, press the green <em>Generate token</em> button and copy the code.</p>
-				<p>2. <input name="token" type="password" class="regular-text code" autocomplete="new-password" placeholder="<?php echo isset( $s['tokens']['github.com'] ) ? 'a token is saved; paste to replace it' : 'paste the code here'; ?>"> <button class="button">Save</button> &nbsp;Saved and checked as soon as you paste.</p>
-				<p class="description">Works for all your private repositories. GitHub gives this kind of token read <strong>and write</strong> access to all of them, and it stops working on the expiry date shown on that page. Safer: a <a target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::token_page( 'github' ) ); ?>">read-only token for chosen repositories</a>, pasted in the same box.</p>
-			</form>
-			<script>document.querySelector('#gp-paste [name=token]').addEventListener('paste',function(){var f=this.form;setTimeout(function(){if(f.token.value.trim())f.submit();},50);});</script>
 		</div>
+		<script>
+		(function(){
+			document.getElementById('gp-gh-token').addEventListener('paste',function(){var f=this.form;setTimeout(function(){if(f.token.value.trim()){f.submit();}},50);});
+			<?php if ( $signin ) : ?>
+			var btn=document.getElementById('gp-obtain'),out=document.getElementById('gp-device'),busy=false;
+			function call(action){var f=new FormData();f.append('action',action);f.append('_ajax_nonce',<?php echo wp_json_encode( wp_create_nonce( 'git_pilot_device' ) ); ?>);return fetch(ajaxurl,{method:'POST',body:f,credentials:'same-origin'}).then(function(r){return r.json();});}
+			function fail(t){out.textContent=t;busy=false;}
+			btn.addEventListener('click',function(e){
+				e.preventDefault();if(busy){return;}busy=true;out.textContent='Asking GitHub for a code…';
+				call('git_pilot_device_start').then(function(r){
+					if(!r.success){fail(r.data);return;}
+					out.textContent='Your code: ';
+					var code=document.createElement('input');code.readOnly=true;code.value=r.data.user_code;code.size=10;code.style.cssText='font:bold 20px monospace;letter-spacing:2px;text-align:center';
+					var go=document.createElement('button');go.type='button';go.className='button button-primary';go.textContent='Copy code and open GitHub';
+					var note=document.createElement('span');note.textContent=' Paste it there and press Authorize. Waiting…';
+					go.addEventListener('click',function(){code.select();document.execCommand('copy');window.open(r.data.verification_uri,'_blank','noopener');});
+					out.append(code,' ',go,note);
+					var wait=(Math.max(5,r.data.interval)+1)*1000;
+					(function poll(){setTimeout(function(){call('git_pilot_device_poll').then(function(p){
+						if(p.success&&p.data==='done'){out.textContent='Connected. The token is saved.';setTimeout(function(){location.reload();},1200);}
+						else if(p.success){poll();}
+						else{fail(p.data);}
+					},poll);},wait);})();
+				},function(){fail('Could not reach this site. Try again.');});
+			});
+			<?php endif; ?>
+		})();
+		</script>
 		<?php
 	}
 
 	private static function screen_settings() {
 		$s     = Git_Pilot_Store::settings();
-		$nonce = wp_create_nonce( 'git_pilot_device' );
-		self::github_box( $s );
 		?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<input type="hidden" name="action" value="git_pilot_settings">
@@ -1105,15 +1208,9 @@ class Git_Pilot_Admin {
 					);
 					?>
 				</td></tr>
-				<tr><th>GitHub sign-in with a code</th><td>
-					<?php if ( '' !== Git_Pilot_Device_Flow::client_id() ) : ?>
-						<p><button type="button" class="button" id="gp-connect">Connect GitHub with a code</button> <span id="gp-device"></span></p>
-					<?php endif; ?>
-					<details>
-						<summary style="cursor:pointer">For developers: use your own OAuth App</summary>
-						<p><input name="s[github_client]" class="regular-text code" value="<?php echo esc_attr( $s['github_client'] ); ?>" placeholder="Client ID (Iv1… or Ov23…)"></p>
-						<p class="description">Not needed for <em>Connect GitHub automatically</em> above. Create an OAuth App at github.com/settings/developers, tick <em>Enable Device Flow</em>, paste its Client ID and save; a Connect button then appears here.</p>
-					</details>
+				<tr><th>GitHub OAuth App (developers)</th><td>
+					<input name="s[github_client]" class="regular-text code" value="<?php echo esc_attr( $s['github_client'] ); ?>" placeholder="Client ID (optional)">
+					<p class="description">Optional. With the Client ID of an OAuth App that has <em>Enable Device Flow</em> ticked, <em>Obtain a GitHub token</em> becomes a sign-in and saves the token by itself.</p>
 				</td></tr>
 				<tr><th>Account tokens</th><td>
 					<?php if ( $s['tokens'] ) : ?>
@@ -1138,26 +1235,6 @@ class Git_Pilot_Admin {
 				<input type="file" name="file" accept=".json,application/json"> <button class="button">Import</button>
 			</form>
 		</div>
-		<script>
-		(function(){
-			var btn=document.getElementById('gp-connect'),out=document.getElementById('gp-device');
-			if(!btn){return;}
-			function call(action){var f=new FormData();f.append('action',action);f.append('_ajax_nonce','<?php echo esc_js( $nonce ); ?>');return fetch(ajaxurl,{method:'POST',body:f,credentials:'same-origin'}).then(function(r){return r.json();});}
-			btn.addEventListener('click',function(){
-				btn.disabled=true;out.textContent='…';
-				call('git_pilot_device_start').then(function(r){
-					if(!r.success){out.textContent=r.data;btn.disabled=false;return;}
-					out.innerHTML='Open <a target="_blank" rel="noopener" href="'+r.data.verification_uri+'">'+r.data.verification_uri+'</a> and enter <strong style="font-size:18px;letter-spacing:2px">'+r.data.user_code+'</strong> — waiting…';
-					var wait=Math.max(5,r.data.interval)*1000;
-					(function poll(){setTimeout(function(){call('git_pilot_device_poll').then(function(p){
-						if(p.success&&p.data==='done'){out.textContent='Connected. Private GitHub repositories now work.';setTimeout(function(){location.reload();},1500);}
-						else if(p.success){poll();}
-						else{out.textContent=p.data;btn.disabled=false;}
-					});},wait);})();
-				});
-			});
-		})();
-		</script>
 		<?php
 	}
 

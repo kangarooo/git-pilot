@@ -151,6 +151,93 @@ class Git_Pilot_Provider {
 		return $headers;
 	}
 
+	/** Call api.github.com with a token. Returns decoded array or WP_Error. */
+	private static function github_call( $method, $path, $token, $body = null ) {
+		$args = array(
+			'method'  => $method,
+			'timeout' => 20,
+			'headers' => array(
+				'User-Agent'    => 'Git-Pilot-WordPress/' . GIT_PILOT_VERSION,
+				'Accept'        => 'application/vnd.github+json',
+				'Authorization' => 'Bearer ' . $token,
+			),
+		);
+		if ( null !== $body ) {
+			$args['headers']['Content-Type'] = 'application/json';
+			$args['body']                    = wp_json_encode( $body );
+		}
+		$res = wp_remote_request( 'https://api.github.com' . $path, $args );
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $res );
+		$data = json_decode( wp_remote_retrieve_body( $res ), true );
+		if ( $code >= 300 ) {
+			$msg = isset( $data['errors'][0]['message'] ) ? $data['errors'][0]['message'] : ( isset( $data['message'] ) ? $data['message'] : 'HTTP ' . $code );
+			return new WP_Error( 'git_pilot_api', 'GitHub: ' . $msg, array( 'status' => $code ) );
+		}
+		return is_array( $data ) ? $data : array();
+	}
+
+	/** Repositories the token can see, most recently pushed first (up to 300): [ repo, branch, private ]. */
+	public static function github_repos( $token ) {
+		$list = array();
+		for ( $page = 1; $page <= 3; $page++ ) {
+			$data = self::github_call( 'GET', '/user/repos?per_page=100&sort=pushed&page=' . $page, $token );
+			if ( is_wp_error( $data ) ) {
+				return $data;
+			}
+			foreach ( $data as $r ) {
+				$list[] = array(
+					'repo'    => $r['full_name'],
+					'branch'  => $r['default_branch'],
+					'private' => ! empty( $r['private'] ),
+				);
+			}
+			if ( count( $data ) < 100 ) {
+				break;
+			}
+		}
+		return $list;
+	}
+
+	/** Create this package's webhook on github.com, or update the one already there. True or WP_Error. */
+	public static function ensure_github_webhook( array $pkg, $url ) {
+		$token = Git_Pilot_Store::token_for( $pkg );
+		if ( 'github' !== $pkg['provider'] || '' !== $pkg['host'] || '' === $token ) {
+			return new WP_Error( 'git_pilot_hook', 'A GitHub token is needed. Get one in the GitHub tab.' );
+		}
+		$path = '/repos/' . $pkg['repo'] . '/hooks';
+		$body = array(
+			'active' => true,
+			'events' => 'tag' === $pkg['track'] ? array( 'push', 'release' ) : array( 'push' ),
+			'config' => array(
+				'url'          => $url,
+				'content_type' => 'json',
+				'secret'       => $pkg['secret'],
+				'insecure_ssl' => '0',
+			),
+		);
+		$hooks = self::github_call( 'GET', $path . '?per_page=100', $token );
+		if ( ! is_wp_error( $hooks ) ) {
+			foreach ( $hooks as $hook ) {
+				if ( isset( $hook['config']['url'] ) && $hook['config']['url'] === $url ) {
+					$res = self::github_call( 'PATCH', $path . '/' . (int) $hook['id'], $token, $body );
+					return is_wp_error( $res ) ? $res : true;
+				}
+			}
+			$hooks = self::github_call( 'POST', $path, $token, array( 'name' => 'web' ) + $body );
+		}
+		if ( is_wp_error( $hooks ) ) {
+			$info = $hooks->get_error_data();
+			if ( isset( $info['status'] ) && in_array( $info['status'], array( 403, 404 ), true ) ) {
+				return new WP_Error( 'git_pilot_hook', 'This GitHub token may not add webhooks to ' . $pkg['repo'] . '. Use "Obtain a GitHub token" in the GitHub tab, or add the webhook by hand.' );
+			}
+			return $hooks;
+		}
+		return true;
+	}
+
 	/** GET a JSON API path. Returns decoded array or WP_Error. */
 	private function get( $path, array $query = array() ) {
 		$url = $this->api_base() . $path;

@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.7.0
+Stable tag: 1.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,11 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.8.0 =
+* New GitHub tab with one button, "Obtain a GitHub token", a token field and "Save GitHub token". All GitHub connection options moved there from Settings.
+* "Pick from GitHub": choose a repository from a list instead of pasting its address; its default branch is filled in.
+* Git Pilot can create the GitHub webhook for you, when adding a package or with "Set up webhook on GitHub".
 
 = 1.7.0 =
 * Copy-and-paste GitHub token: one button opens GitHub with everything ticked, press Generate, copy, paste; it saves and checks itself.

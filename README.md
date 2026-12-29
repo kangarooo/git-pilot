@@ -10,7 +10,7 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 |---|---|
 | **Git hosts** | GitHub, GitHub Enterprise, GitLab (cloud & self-hosted), Bitbucket Cloud, Gitea, Forgejo, Codeberg |
 | **Public repos** | Work with no login and no token |
-| **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). **Connect GitHub automatically**: GitHub opens with everything filled in, you press Create, choose repositories and come back connected, with nothing to copy. The site gets read-only access and makes its own 1-hour tokens. Works on localhost and firewalled staging. Prefer a token? **Get your GitHub token** opens a pre-filled page: press Generate, copy, paste, done |
+| **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). **Connect GitHub automatically**: GitHub opens with everything filled in, you press Create, choose repositories and come back connected, with nothing to copy. The site gets read-only access and makes its own 1-hour tokens. Works on localhost and firewalled staging. Prefer a token? **Obtain a GitHub token** (GitHub tab) opens a pre-filled page: press Generate, copy, paste, done |
 | **Auto-pull on push** | Per-package webhook URL + secret. Signatures verified (GitHub/Gitea/Forgejo/Bitbucket HMAC-SHA256, GitLab token). Only pushes to the tracked branch (or tags) deploy |
 | **Polling fallback** | Cron checks for new commits every 5/15/60 min for sites the git host can't reach |
 | **Choose the version** | **List branches / Show commits / List tags** buttons right on the Add/Edit form (work before saving; click a branch to use it), and Commits / Branches / Tags buttons on every package. Deploy any of them, or type any SHA/tag/branch |
@@ -47,7 +47,7 @@ The Plugins screen shows, for Git Pilot and every plugin it deploys, when it was
 ## Quick start
 
 1. **Git Pilot → Add package**, paste the repository URL (e.g. `https://github.com/you/my-plugin`) and the branch. Theme or plugin is detected for you.
-2. Private repo? Paste a token (GitHub fine-grained token with *Contents: read*; GitLab `read_api`; Bitbucket access token or `user:app_password`; Gitea token) — or press **Settings → Connect GitHub automatically** once and copy nothing.
+2. Private repo? Paste a token (GitHub fine-grained token with *Contents: read*; GitLab `read_api`; Bitbucket access token or `user:app_password`; Gitea token) — or open the **GitHub** tab and press **Obtain a GitHub token**.
 3. **Deploy latest**.
 4. Copy the webhook URL + secret from the package's Edit screen into your repository's webhook settings. From now on every push deploys.
 
