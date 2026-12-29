@@ -122,7 +122,7 @@ class Git_Pilot_Admin {
 		check_admin_referer( 'git_pilot_' . $action );
 	}
 
-	private static function back( $message, $type = 'success', array $args = array() ) {
+	public static function back( $message, $type = 'success', array $args = array() ) {
 		set_transient( 'git_pilot_notice_' . get_current_user_id(), array( $type, $message ), 60 );
 		wp_safe_redirect( self::url( $args ) );
 		exit;
@@ -372,7 +372,14 @@ class Git_Pilot_Admin {
 			wp_send_json_error( sprintf( 'No %1$s token saved yet. Open the %1$s tab and press "Obtain a %1$s token".', $label ) );
 		}
 		$list = Git_Pilot_Provider::account_repos( $provider, $host, $token );
-		is_wp_error( $list ) ? wp_send_json_error( $list->get_error_message() ) : wp_send_json_success( $list );
+		if ( is_wp_error( $list ) ) {
+			wp_send_json_error( $list->get_error_message() );
+		}
+		foreach ( $list as $k => $r ) {
+			$list[ $k ]['provider'] = $provider;
+			$list[ $k ]['state']    = Git_Pilot_Bulk::state( $r['url'], $provider );
+		}
+		wp_send_json_success( $list );
 	}
 
 	public static function action_new_secret() {
@@ -498,59 +505,12 @@ class Git_Pilot_Admin {
 	/** One pasted link: find branch, type and folder, set up the webhook and install. Uses the saved token. */
 	public static function action_quick_add() {
 		self::guard( 'quick_add' );
-		$clean = self::sanitize_package(
-			array(
-				'repo_url' => (string) self::req( 'url' ),
-				'poll'     => 1,
-			)
+		$res   = Git_Pilot_Bulk::install( trim( (string) self::req( 'url' ) ) );
+		$types = array(
+			'installed' => 'success',
+			'error'     => 'error',
 		);
-		if ( false === strpos( $clean['repo'], '/' ) ) {
-			self::back( 'Paste the full link of a repository, e.g. https://github.com/owner/my-plugin', 'error' );
-		}
-		if ( Git_Pilot_Self_Update::REPO === $clean['repo'] || dirname( Git_Pilot_Self_Update::basename() ) === $clean['slug'] ) {
-			self::back( 'Git Pilot is already in the list and updates itself.', 'error' );
-		}
-		$pkg    = array_merge( Git_Pilot_Store::package_defaults(), $clean );
-		$label  = Git_Pilot_Provider::labels()[ $pkg['provider'] ];
-		$token  = Git_Pilot_Store::token_for( $pkg );
-		$branch = Git_Pilot_Provider::for_package( $pkg, true )->default_branch();
-		if ( is_wp_error( $branch ) ) {
-			$tab = 'gitea' === $pkg['provider'] ? 'Settings' : $label;
-			self::back( 'Not added: ' . $pkg['repo'] . ' could not be read. ' . ( '' === $token ? 'If it is private, save a token in the ' . $tab . ' tab first, then paste the link again.' : 'The saved ' . $label . ' token may not have access to it. ' . $branch->get_error_message() ), 'error' );
-		}
-		$pkg['branch'] = $branch;
-		$note          = self::resolve_type( $pkg );
-		if ( 0 === strpos( $note, ' Type could not' ) ) {
-			$found = Git_Pilot_Provider::for_package( $pkg, true )->detect_with_folder( $branch, $pkg['subdir'] );
-			self::back( 'Not added. ' . ( is_wp_error( $found ) ? $found->get_error_message() : 'No plugin or theme found.' ), 'error' );
-		}
-		foreach ( Git_Pilot_Store::all() as $other ) {
-			if ( $other['type'] === $pkg['type'] && $other['slug'] === $pkg['slug'] ) {
-				self::back( sprintf( 'Already in the list: %s "%s".', $pkg['type'], $pkg['slug'] ), 'warning' );
-			}
-		}
-		$pkg = Git_Pilot_Store::save( $pkg );
-		$msg = sprintf( 'Added %s "%s" (branch %s).', $pkg['type'], $pkg['slug'], $branch ) . $note;
-		$ok  = 'success';
-		if ( is_dir( Git_Pilot_Deployer::target_dir( $pkg ) ) ) {
-			$msg .= ' That folder already exists on this site, so nothing was replaced. Press "Deploy latest" to switch it to the repository version (a backup is kept).';
-			$ok   = 'warning';
-		} else {
-			$res = Git_Pilot_Deployer::deploy( $pkg['id'] );
-			if ( is_wp_error( $res ) ) {
-				$msg .= ' Install failed: ' . $res->get_error_message();
-				$ok   = 'error';
-			} else {
-				$msg .= ' Installed. Activate it on the ' . ( 'theme' === $pkg['type'] ? 'Themes' : 'Plugins' ) . ' page.';
-			}
-		}
-		if ( '' !== $token && Git_Pilot_Provider::can_webhook( $pkg ) ) {
-			$hook = Git_Pilot_Provider::ensure_webhook( $pkg, Git_Pilot_Webhook::url( $pkg ) );
-			$msg .= is_wp_error( $hook ) ? ' Webhook not set up, so new pushes are found by the scheduled check: ' . $hook->get_error_message() : ' New pushes install by themselves.';
-		} else {
-			$msg .= ' New pushes are found by the scheduled check.';
-		}
-		self::back( $msg, $ok );
+		self::back( $res[1], isset( $types[ $res[0] ] ) ? $types[ $res[0] ] : 'warning' );
 	}
 
 	public static function action_disconnect() {
@@ -750,36 +710,30 @@ class Git_Pilot_Admin {
 			.git-pilot code.gp-sha{font-size:12px}.git-pilot .gp-badge{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;background:#f0f0f1;margin-left:4px}
 			.git-pilot .gp-pinned{background:#2271b1;color:#fff}.git-pilot .gp-ok{background:#00a32a;color:#fff}.git-pilot .gp-pending{background:#dba617}.git-pilot .gp-err{color:#b32d2e}
 			.git-pilot .gp-hook{font-family:monospace;width:100%;max-width:640px}.git-pilot .gp-box{background:#fff;border:1px solid #c3c4c7;padding:12px 16px;margin:16px 0;max-width:1100px}
-			.git-pilot .gp-current{background:#edfaef}.git-pilot table.widefat td{vertical-align:middle}.git-pilot .gp-inline{display:inline}.git-pilot .gp-section{scroll-margin-top:40px;margin-top:24px}.git-pilot .gp-section h2 small{font-weight:400}.git-pilot .gp-load-error{color:#b32d2e}
+			.git-pilot .gp-current{background:#edfaef}.git-pilot table.widefat td{vertical-align:middle}.git-pilot .gp-inline{display:inline}.git-pilot .gp-section{scroll-margin-top:40px;margin-top:24px}.git-pilot .gp-section h2 small{font-weight:400}.git-pilot .gp-load-error{color:#b32d2e}.git-pilot .gp-scroll{max-height:420px;overflow:auto}.git-pilot .button.gp-danger{color:#b32d2e;border-color:#b32d2e}.git-pilot .gp-scroll .check-column{padding:8px 4px 8px 10px}.git-pilot table.widefat th.check-column{vertical-align:middle}.git-pilot th.check-column input{margin-top:0}
 		</style>
 		<?php
 	}
 
 	private static function screen_list() {
 		$all = Git_Pilot_Store::all();
-		?>
-		<div class="gp-box" id="gp-quick">
-			<h2>Add from a link</h2>
-			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
-				<input type="hidden" name="action" value="git_pilot_quick_add"><?php wp_nonce_field( 'git_pilot_quick_add' ); ?>
-				<p><input name="url" type="text" class="large-text code" style="max-width:36em" autocomplete="off" aria-label="Repository link" placeholder="paste a repository link, public or private"> <button class="button button-primary">Add</button> <span class="description" id="gp-quick-status"></span></p>
-				<p class="description">Added and installed as soon as you paste: your saved token, the branch, plugin or theme, and auto-update on push are handled for you. It is not activated.</p>
-			</form>
-			<script>(function(){var f=document.querySelector('#gp-quick form'),sent=false;function busy(){document.getElementById('gp-quick-status').textContent='Adding and installing…';}
-			f.addEventListener('submit',function(e){if(sent){e.preventDefault();return;}sent=true;busy();});
-			f.url.addEventListener('paste',function(){setTimeout(function(){if(/^(https?:\/\/|git@)\S+\/\S+$/.test(f.url.value.trim())){f.requestSubmit();}},50);});})();</script>
-		</div>
-		<?php
+		Git_Pilot_Bulk::panel();
 		if ( ! $all ) {
 			printf( '<p>No packages yet. Paste a link above, or use <a href="%s">Add package</a> to choose the options yourself. Private repositories need a token from the GitHub, Bitbucket or GitLab tab first.</p>', esc_url( self::url( array( 'view' => 'edit' ) ) ) );
 		}
 		$refreshed = 0;
 		printf( '<p style="margin-top:12px"><a class="button" href="%s">Check all for updates now</a></p>', esc_url( self::action_url( 'check_all' ) ) );
-		echo '<table class="widefat striped" style="margin-top:16px"><thead><tr><th>Package</th><th>Repository</th><th>Tracks</th><th>Installed version</th><th>Deployed</th><th>Auto-pull</th><th>Actions</th></tr></thead><tbody>';
+		printf( '<form method="post" id="gp-packages" action="%s"><input type="hidden" name="action" value="git_pilot_remove">', esc_url( admin_url( 'admin-post.php' ) ) );
+		wp_nonce_field( 'git_pilot_remove' );
+		if ( $all ) {
+			echo '<p>With ticked: <button class="button" name="unlink_ticked" value="1">Remove link</button> <button class="button gp-danger" name="delete_ticked" value="1">Delete from site</button> <span class="description">Remove link keeps the files on the site. Delete also removes the files.</span></p>';
+		}
+		echo '<table class="widefat striped"><thead><tr><td class="check-column"><input type="checkbox" aria-label="Tick all packages"></td><th>Package</th><th>Repository</th><th>Tracks</th><th>Installed version</th><th>Deployed</th><th>Auto-pull</th><th>Actions</th></tr></thead><tbody>';
 		self::self_row();
 		foreach ( $all as $p ) {
 			$prov = Git_Pilot_Provider::for_package( $p );
-			echo '<tr><td><strong>' . esc_html( $p['slug'] ) . '</strong> <span class="gp-badge">' . esc_html( $p['type'] ) . '</span>';
+			printf( '<tr><th class="check-column"><input type="checkbox" name="ids[]" value="%s" data-name="%s" aria-label="Tick %s"></th>', esc_attr( $p['id'] ), esc_attr( $p['slug'] ), esc_attr( $p['slug'] ) );
+			echo '<td><strong>' . esc_html( $p['slug'] ) . '</strong> <span class="gp-badge">' . esc_html( $p['type'] ) . '</span>';
 			if ( $p['pinned'] ) {
 				echo '<span class="gp-badge gp-pinned">pinned</span>';
 			}
@@ -810,10 +764,21 @@ class Git_Pilot_Admin {
 				printf( '<a class="button" href="%s">%s</a> ', esc_url( $versions . '#gp-' . $k ), esc_html( $l ) );
 			}
 			printf( '<a class="button" href="%s">Check</a> ', esc_url( self::action_url( 'check', array( 'id' => $p['id'] ) ) ) );
-			printf( '<a class="button" href="%s">Edit</a>', esc_url( self::url( array( 'view' => 'edit', 'id' => $p['id'] ) ) ) );
+			printf( '<a class="button" href="%s">Edit</a> ', esc_url( self::url( array( 'view' => 'edit', 'id' => $p['id'] ) ) ) );
+			printf( '<button class="button" name="unlink_one" value="%1$s" data-name="%2$s">Remove link</button> <button class="button gp-danger" name="delete_one" value="%1$s" data-name="%2$s">Delete</button>', esc_attr( $p['id'] ), esc_attr( $p['slug'] ) );
 			echo '</td></tr>';
 		}
-		echo '</tbody></table>';
+		echo '</tbody></table></form>';
+		?>
+		<script>
+		document.getElementById('gp-packages').addEventListener('submit',function(e){
+			var b=e.submitter,n=b&&b.dataset.name?[b.dataset.name]:[].map.call(this.querySelectorAll('[name="ids[]"]:checked'),function(x){return x.dataset.name;});
+			if(!b||!n.length){e.preventDefault();if(b)alert('Tick at least one package first.');return;}
+			var del=b.name.indexOf('delete')===0;
+			if(!confirm(del?'Delete from this site, files included?\n\n'+n.join('\n')+'\n\nActive plugins are switched off first, and a plugin may remove its own data. The repository itself is not touched.':'Remove the link to Git?\n\n'+n.join('\n')+'\n\nThe files stay on the site but no longer update from Git.'))e.preventDefault();
+		});
+		</script>
+		<?php
 	}
 
 	/** Git Pilot itself: always first in the list, cannot be removed or edited, updates itself. */
@@ -824,7 +789,7 @@ class Git_Pilot_Admin {
 			'update' => 'gp-pending',
 		);
 		$repo  = 'https://github.com/' . Git_Pilot_Self_Update::REPO;
-		echo '<tr id="gp-self"><td><strong>git-pilot</strong> <span class="gp-badge">plugin</span><span class="gp-badge">built in</span></td>';
+		echo '<tr id="gp-self"><th class="check-column"></th><td><strong>git-pilot</strong> <span class="gp-badge">plugin</span><span class="gp-badge">built in</span></td>';
 		printf( '<td><a href="%s" target="_blank" rel="noopener">%s</a><br><small>GitHub</small></td><td>%s</td>', esc_url( $repo ), esc_html( Git_Pilot_Self_Update::REPO ), esc_html( Git_Pilot_Self_Update::BRANCH ) );
 		printf(
 			'<td><strong>%s</strong><br><small>updated %s</small><br><span class="gp-badge %s">%s</span>%s</td>',
@@ -877,6 +842,10 @@ class Git_Pilot_Admin {
 		$isnew = ! $p;
 		$p     = $p ? $p : Git_Pilot_Store::package_defaults();
 		$repo  = '' === $p['repo'] ? '' : Git_Pilot_Provider::for_package( $p )->web_url();
+		if ( $isnew ) {
+			Git_Pilot_Bulk::panel();
+			echo '<h2>Or add one with your own options</h2>';
+		}
 		?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<input type="hidden" name="action" value="git_pilot_save">
@@ -885,10 +854,6 @@ class Git_Pilot_Admin {
 			<table class="form-table" role="presentation">
 				<tr><th><label for="gp-url">Repository URL</label></th><td>
 					<input id="gp-url" name="pkg[repo_url]" type="text" class="regular-text code" required value="<?php echo esc_attr( $repo ); ?>" placeholder="https://github.com/owner/my-plugin">
-					<button type="button" class="button gp-pick" data-p="github">Pick from GitHub</button>
-					<button type="button" class="button gp-pick" data-p="bitbucket">Pick from Bitbucket</button>
-					<button type="button" class="button gp-pick" data-p="gitlab">Pick from GitLab</button>
-					<select id="gp-repos" hidden style="max-width:25em"></select> <span id="gp-pick-status" class="description"></span>
 					<p class="description">GitHub, GitLab, Bitbucket, Gitea, Forgejo or Codeberg, including self-hosted servers. Paste the address from your browser.</p>
 					<p><label>Host type for self-hosted URLs: <select id="gp-provider" name="pkg[provider]">
 					<?php foreach ( Git_Pilot_Provider::labels() as $k => $l ) : ?>
@@ -1002,23 +967,6 @@ class Git_Pilot_Admin {
 					out.innerHTML=h;
 				}).catch(function(e){status.textContent='';out.textContent=String(e);});
 			}
-			var repos=document.getElementById('gp-repos'),pickStatus=document.getElementById('gp-pick-status');
-			document.querySelectorAll('.gp-pick').forEach(function(pick){
-				pick.addEventListener('click',function(){
-					var f=new FormData();f.append('action','git_pilot_repos');f.append('provider',pick.dataset.p);f.append('_ajax_nonce',<?php echo wp_json_encode( wp_create_nonce( 'git_pilot_browse' ) ); ?>);
-					pickStatus.textContent='Loading…';
-					fetch(ajaxurl,{method:'POST',body:f,credentials:'same-origin'}).then(function(r){return r.json();}).then(function(r){
-						if(!r.success){pickStatus.textContent=r.data;return;}
-						pickStatus.textContent='';repos.textContent='';repos.add(new Option(r.data.length?'Choose a repository ('+r.data.length+')':'No repositories found',''));
-						r.data.forEach(function(x){var o=new Option(x.repo+(x.private?' (private)':''),x.repo);o.dataset.branch=x.branch;o.dataset.url=x.url;o.dataset.p=pick.dataset.p;repos.add(o);});
-						repos.hidden=false;repos.focus();
-					}).catch(function(e){pickStatus.textContent=String(e);});
-				});
-			});
-			if(repos){repos.addEventListener('change',function(){if(!repos.value){return;}
-				var d=repos.selectedOptions[0].dataset;
-				document.getElementById('gp-url').value=d.url;document.getElementById('gp-provider').value=d.p;branch.value=d.branch;
-			});}
 			var get=document.getElementById('gp-get-token');
 			if(get){get.addEventListener('click',function(){
 				get.href=ajaxurl+'?action=git_pilot_token_page&_ajax_nonce='+<?php echo wp_json_encode( wp_create_nonce( 'git_pilot_browse' ) ); ?>+'&provider='+encodeURIComponent(document.getElementById('gp-provider').value)+'&repo_url='+encodeURIComponent(document.getElementById('gp-url').value);

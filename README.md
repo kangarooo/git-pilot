@@ -20,6 +20,7 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 | **Rollback** | Deploy an older commit, or restore a local backup instantly (last N versions kept on the server — works even if the git host is down) |
 | **Safe swap** | Download → unzip → validate plugin/theme header → move old version to backup → move new in. On failure the old version is put back |
 | **Staging / production** | Site environment (from `WP_ENVIRONMENT_TYPE`) + branch per environment, e.g. staging follows `develop`, production follows `main`. Export/import package lists between sites (tokens excluded) |
+| **Many at once** | Paste several links, or tick repositories from your GitHub, Bitbucket or GitLab account (with search), choose a branch for each or main for all, and install them in one go. Installed ones are marked and skipped. Remove links or delete plugins and themes in bulk |
 | **Tags / releases** | Track the newest tag instead of a branch |
 | **Theme or plugin? Detected** | Reads the repository: `style.css` with “Theme Name” = theme, PHP file with “Plugin Name” = plugin. If the root is neither, it looks one folder down and fills in “Folder in repository”. Repos that are neither are refused before anything on the site changes |
 | **Monorepos** | Deploy a sub-folder of a repository |

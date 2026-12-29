@@ -205,7 +205,7 @@ class Git_Pilot_Deployer {
 		);
 	}
 
-	private static function filesystem() {
+	public static function filesystem() {
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		if ( ! WP_Filesystem() ) {
