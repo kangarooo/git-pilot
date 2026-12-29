@@ -73,6 +73,8 @@ class Git_Pilot_Provider {
 			$provider = 'gitlab';
 		} elseif ( false !== strpos( $host, 'bitbucket' ) ) {
 			$provider = 'bitbucket';
+		} elseif ( $host === Git_Pilot_Store::settings()['gitlab_host'] ) {
+			$provider = 'gitlab';
 		} elseif ( preg_match( '/gitea|forgejo|codeberg/', $host ) ) {
 			$provider = 'gitea';
 		}
@@ -151,47 +153,115 @@ class Git_Pilot_Provider {
 		return $headers;
 	}
 
-	/** Call api.github.com with a token. Returns decoded array or WP_Error. */
-	private static function github_call( $method, $path, $token, $body = null ) {
-		$args = array(
+	/** Call the host's API outside one repository (or any path) with a token. Returns decoded array or WP_Error. */
+	private static function call( $provider, $host, $method, $path, $token, $body = null ) {
+		$host  = '' !== $host ? $host : self::DEFAULT_HOSTS[ $provider ];
+		$roots = array(
+			'github'    => 'github.com' === $host ? 'https://api.github.com' : 'https://' . $host . '/api/v3',
+			'gitlab'    => 'https://' . $host . '/api/v4',
+			'bitbucket' => 'https://api.bitbucket.org/2.0',
+			'gitea'     => 'https://' . $host . '/api/v1',
+		);
+		$self  = new self( $provider, $host, '', $token );
+		$args  = array(
 			'method'  => $method,
 			'timeout' => 20,
-			'headers' => array(
-				'User-Agent'    => 'Git-Pilot-WordPress/' . GIT_PILOT_VERSION,
-				'Accept'        => 'application/vnd.github+json',
-				'Authorization' => 'Bearer ' . $token,
-			),
+			'headers' => $self->auth_headers(),
 		);
 		if ( null !== $body ) {
 			$args['headers']['Content-Type'] = 'application/json';
 			$args['body']                    = wp_json_encode( $body );
 		}
-		$res = wp_remote_request( 'https://api.github.com' . $path, $args );
+		$res = wp_remote_request( $roots[ $provider ] . $path, $args );
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
 		$code = (int) wp_remote_retrieve_response_code( $res );
 		$data = json_decode( wp_remote_retrieve_body( $res ), true );
 		if ( $code >= 300 ) {
-			$msg = isset( $data['errors'][0]['message'] ) ? $data['errors'][0]['message'] : ( isset( $data['message'] ) ? $data['message'] : 'HTTP ' . $code );
-			return new WP_Error( 'git_pilot_api', 'GitHub: ' . $msg, array( 'status' => $code ) );
+			$msg = 'HTTP ' . $code;
+			foreach ( array( array( 'errors', 0, 'message' ), array( 'error', 'message' ), array( 'message' ) ) as $keys ) {
+				$v = $data;
+				foreach ( $keys as $k ) {
+					$v = is_array( $v ) && isset( $v[ $k ] ) ? $v[ $k ] : null;
+				}
+				if ( $v ) {
+					$msg = is_string( $v ) ? $v : wp_json_encode( $v );
+					break;
+				}
+			}
+			return new WP_Error( 'git_pilot_api', self::labels()[ $provider ] . ': ' . $msg, array( 'status' => $code ) );
 		}
 		return is_array( $data ) ? $data : array();
 	}
 
-	/** Repositories the token can see, most recently pushed first (up to 300): [ repo, branch, private ]. */
-	public static function github_repos( $token ) {
+	private static function status_of( $error ) {
+		$data = is_wp_error( $error ) ? $error->get_error_data() : null;
+		return is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
+	}
+
+	/**
+	 * Who does this token belong to?
+	 *
+	 * @return string|WP_Error Login name; error code git_pilot_bad_token when the host rejects the token.
+	 */
+	public static function account_login( $provider, $host, $token ) {
+		$data = self::call( $provider, $host, 'GET', '/user', $token );
+		if ( 401 === self::status_of( $data ) ) {
+			return new WP_Error( 'git_pilot_bad_token', self::labels()[ $provider ] . ' does not accept this token. Copy it again.' );
+		}
+		if ( is_wp_error( $data ) ) {
+			return $data;
+		}
+		foreach ( array( 'login', 'username', 'nickname', 'display_name' ) as $k ) {
+			if ( ! empty( $data[ $k ] ) ) {
+				return (string) $data[ $k ];
+			}
+		}
+		return new WP_Error( 'git_pilot_api', 'No account name in the answer.' );
+	}
+
+	/** Repositories the token can see, newest activity first: [ repo, url, branch, private ]. */
+	public static function account_repos( $provider, $host, $token ) {
+		$web  = 'https://' . ( '' !== $host ? $host : self::DEFAULT_HOSTS[ $provider ] ) . '/';
 		$list = array();
+		if ( 'bitbucket' === $provider ) {
+			// Bitbucket has no "all my repositories" list any more: go through the user's workspaces.
+			$spaces = self::call( $provider, $host, 'GET', '/user/workspaces?pagelen=50', $token );
+			if ( is_wp_error( $spaces ) ) {
+				return $spaces;
+			}
+			foreach ( array_slice( isset( $spaces['values'] ) ? $spaces['values'] : array(), 0, 10 ) as $space ) {
+				$data = self::call( $provider, $host, 'GET', '/repositories/' . rawurlencode( $space['workspace']['slug'] ) . '?role=member&sort=-updated_on&pagelen=100', $token );
+				if ( is_wp_error( $data ) ) {
+					return $data;
+				}
+				foreach ( $data['values'] as $r ) {
+					$list[] = array(
+						'repo'    => $r['full_name'],
+						'url'     => $web . $r['full_name'],
+						'branch'  => isset( $r['mainbranch']['name'] ) ? $r['mainbranch']['name'] : 'main',
+						'private' => ! empty( $r['is_private'] ),
+					);
+				}
+			}
+			return $list;
+		}
+		$path = 'gitlab' === $provider
+			? '/projects?membership=true&order_by=last_activity_at&per_page=100&page='
+			: '/user/repos?per_page=100&sort=pushed&page=';
 		for ( $page = 1; $page <= 3; $page++ ) {
-			$data = self::github_call( 'GET', '/user/repos?per_page=100&sort=pushed&page=' . $page, $token );
+			$data = self::call( $provider, $host, 'GET', $path . $page, $token );
 			if ( is_wp_error( $data ) ) {
 				return $data;
 			}
 			foreach ( $data as $r ) {
+				$name   = 'gitlab' === $provider ? $r['path_with_namespace'] : $r['full_name'];
 				$list[] = array(
-					'repo'    => $r['full_name'],
-					'branch'  => $r['default_branch'],
-					'private' => ! empty( $r['private'] ),
+					'repo'    => $name,
+					'url'     => $web . $name,
+					'branch'  => ! empty( $r['default_branch'] ) ? $r['default_branch'] : 'main',
+					'private' => 'gitlab' === $provider ? 'public' !== $r['visibility'] : ! empty( $r['private'] ),
 				);
 			}
 			if ( count( $data ) < 100 ) {
@@ -201,41 +271,87 @@ class Git_Pilot_Provider {
 		return $list;
 	}
 
-	/** Create this package's webhook on github.com, or update the one already there. True or WP_Error. */
-	public static function ensure_github_webhook( array $pkg, $url ) {
+	/** Hosts where Git Pilot can create the webhook itself. */
+	public static function can_webhook( array $pkg ) {
+		return in_array( $pkg['provider'], array( 'github', 'gitlab', 'bitbucket' ), true );
+	}
+
+	/** Create this package's webhook at the git host, or update the one already there. True or WP_Error. */
+	public static function ensure_webhook( array $pkg, $url ) {
+		$p     = $pkg['provider'];
+		$label = self::labels()[ $p ];
 		$token = Git_Pilot_Store::token_for( $pkg );
-		if ( 'github' !== $pkg['provider'] || '' !== $pkg['host'] || '' === $token ) {
-			return new WP_Error( 'git_pilot_hook', 'A GitHub token is needed. Get one in the GitHub tab.' );
+		if ( ! self::can_webhook( $pkg ) || '' === $token ) {
+			return new WP_Error( 'git_pilot_hook', 'A ' . $label . ' token is needed. Get one in the ' . $label . ' tab.' );
 		}
-		$path = '/repos/' . $pkg['repo'] . '/hooks';
-		$body = array(
-			'active' => true,
-			'events' => 'tag' === $pkg['track'] ? array( 'push', 'release' ) : array( 'push' ),
-			'config' => array(
-				'url'          => $url,
-				'content_type' => 'json',
-				'secret'       => $pkg['secret'],
-				'insecure_ssl' => '0',
-			),
-		);
-		$hooks = self::github_call( 'GET', $path . '?per_page=100', $token );
-		if ( ! is_wp_error( $hooks ) ) {
-			foreach ( $hooks as $hook ) {
-				if ( isset( $hook['config']['url'] ) && $hook['config']['url'] === $url ) {
-					$res = self::github_call( 'PATCH', $path . '/' . (int) $hook['id'], $token, $body );
-					return is_wp_error( $res ) ? $res : true;
+		$tags = 'tag' === $pkg['track'];
+		if ( 'gitlab' === $p ) {
+			$path   = '/projects/' . rawurlencode( $pkg['repo'] ) . '/hooks';
+			$query  = '?per_page=100';
+			$update = 'PUT';
+			$body   = array(
+				'url'                     => $url,
+				'token'                   => $pkg['secret'],
+				'push_events'             => true,
+				'tag_push_events'         => $tags,
+				'enable_ssl_verification' => true,
+			);
+		} elseif ( 'bitbucket' === $p ) {
+			$path   = '/repositories/' . $pkg['repo'] . '/hooks';
+			$query  = '?pagelen=100';
+			$update = 'PUT';
+			$body   = array(
+				'description' => 'Git Pilot',
+				'url'         => $url,
+				'active'      => true,
+				'secret'      => $pkg['secret'],
+				'events'      => array( 'repo:push' ),
+			);
+		} else {
+			$path   = '/repos/' . $pkg['repo'] . '/hooks';
+			$query  = '?per_page=100';
+			$update = 'PATCH';
+			$body   = array(
+				'name'   => 'web',
+				'active' => true,
+				'events' => $tags ? array( 'push', 'release' ) : array( 'push' ),
+				'config' => array(
+					'url'          => $url,
+					'content_type' => 'json',
+					'secret'       => $pkg['secret'],
+					'insecure_ssl' => '0',
+				),
+			);
+		}
+		$res = self::call( $p, $pkg['host'], 'GET', $path . $query, $token );
+		if ( ! is_wp_error( $res ) ) {
+			$old = null;
+			foreach ( 'bitbucket' === $p ? ( isset( $res['values'] ) ? $res['values'] : array() ) : $res as $hook ) {
+				if ( $url === ( 'github' === $p ? ( isset( $hook['config']['url'] ) ? $hook['config']['url'] : '' ) : $hook['url'] ) ) {
+					$old = 'bitbucket' === $p ? $hook['uuid'] : (int) $hook['id'];
 				}
 			}
-			$hooks = self::github_call( 'POST', $path, $token, array( 'name' => 'web' ) + $body );
-		}
-		if ( is_wp_error( $hooks ) ) {
-			$info = $hooks->get_error_data();
-			if ( isset( $info['status'] ) && in_array( $info['status'], array( 403, 404 ), true ) ) {
-				return new WP_Error( 'git_pilot_hook', 'This GitHub token may not add webhooks to ' . $pkg['repo'] . '. Use "Obtain a GitHub token" in the GitHub tab, or add the webhook by hand.' );
+			if ( null !== $old && 'github' === $p ) {
+				unset( $body['name'] );
 			}
-			return $hooks;
+			$res = null !== $old
+				? self::call( $p, $pkg['host'], $update, $path . '/' . rawurlencode( $old ), $token, $body )
+				: self::call( $p, $pkg['host'], 'POST', $path, $token, $body );
 		}
-		return true;
+		if ( in_array( self::status_of( $res ), array( 401, 403, 404 ), true ) ) {
+			return new WP_Error( 'git_pilot_hook', 'This ' . $label . ' token may not add webhooks to ' . $pkg['repo'] . '. Get a token in the ' . $label . ' tab, or add the webhook by hand.' );
+		}
+		return is_wp_error( $res ) ? $res : true;
+	}
+
+	/** The repository's main branch, or WP_Error when it cannot be read. */
+	public function default_branch() {
+		$data = $this->get( '' );
+		if ( is_wp_error( $data ) ) {
+			return $data;
+		}
+		$name = 'bitbucket' === $this->provider ? ( isset( $data['mainbranch']['name'] ) ? $data['mainbranch']['name'] : '' ) : ( isset( $data['default_branch'] ) ? $data['default_branch'] : '' );
+		return $name ? $name : new WP_Error( 'git_pilot_api', 'The repository is empty.' );
 	}
 
 	/** GET a JSON API path. Returns decoded array or WP_Error. */
@@ -541,9 +657,9 @@ class Git_Pilot_Provider {
 		$site = (string) wp_parse_url( home_url(), PHP_URL_HOST );
 		switch ( $provider ) {
 			case 'gitlab':
-				return 'https://' . $host . '/-/user_settings/personal_access_tokens?name=' . rawurlencode( 'Git Pilot ' . $site ) . '&scopes=read_api';
+				return 'https://' . $host . '/-/user_settings/personal_access_tokens?name=' . rawurlencode( 'Git Pilot ' . $site ) . '&description=' . rawurlencode( 'Deploys plugins and themes to ' . $site ) . '&scopes=api';
 			case 'bitbucket':
-				return '' !== $repo ? 'https://bitbucket.org/' . $repo . '/admin/access-tokens' : 'https://bitbucket.org/account/settings/';
+				return '' !== $repo ? 'https://bitbucket.org/' . $repo . '/admin/access-tokens' : 'https://id.atlassian.com/manage-profile/security/api-tokens';
 			case 'gitea':
 				return 'https://' . $host . '/user/settings/applications';
 			default:
@@ -560,33 +676,6 @@ class Git_Pilot_Provider {
 	/** GitHub's classic token page with name and access filled in: one button to press, no repositories to choose. */
 	public static function quick_token_page() {
 		return 'https://github.com/settings/tokens/new?scopes=repo&description=' . rawurlencode( 'Git Pilot ' . (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
-	}
-
-	/**
-	 * Ask github.com who a token belongs to.
-	 *
-	 * @return string|WP_Error Login name; error code git_pilot_bad_token when GitHub rejects the token.
-	 */
-	public static function github_login( $token ) {
-		$res = wp_remote_get(
-			'https://api.github.com/user',
-			array(
-				'headers' => array(
-					'User-Agent'    => 'Git-Pilot-WordPress/' . GIT_PILOT_VERSION,
-					'Authorization' => 'Bearer ' . $token,
-				),
-				'timeout' => 15,
-			)
-		);
-		if ( is_wp_error( $res ) ) {
-			return $res;
-		}
-		$code = (int) wp_remote_retrieve_response_code( $res );
-		if ( 401 === $code ) {
-			return new WP_Error( 'git_pilot_bad_token', 'GitHub does not accept this token. Copy it again; it starts with github_pat_ or ghp_.' );
-		}
-		$data = json_decode( wp_remote_retrieve_body( $res ), true );
-		return isset( $data['login'] ) ? $data['login'] : new WP_Error( 'git_pilot_api', 'GitHub answered HTTP ' . $code );
 	}
 
 	/** Newest tag name (by API order, which is newest-first on every supported host), or WP_Error. */
@@ -639,6 +728,19 @@ class Git_Pilot_Provider {
 				'filename' => $tmp,
 			)
 		);
+		if ( ! is_wp_error( $res ) && 'bitbucket' === $this->provider && '' !== $this->token && false === strpos( $this->token, ':' ) && 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
+			// The download address belongs to Bitbucket's website, which may want the token the way Git sends it.
+			$headers['Authorization'] = 'Basic ' . base64_encode( 'x-bitbucket-api-token-auth:' . $this->token ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions
+			$res                      = wp_remote_get(
+				$this->archive_url( $sha ),
+				array(
+					'headers'  => $headers,
+					'timeout'  => 300,
+					'stream'   => true,
+					'filename' => $tmp,
+				)
+			);
+		}
 		if ( is_wp_error( $res ) ) {
 			wp_delete_file( $tmp );
 			return $res;

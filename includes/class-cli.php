@@ -59,7 +59,7 @@ class Git_Pilot_CLI {
 	 * : Folder name. Default: repository name.
 	 *
 	 * [--branch=<branch>]
-	 * : Branch to track. Default main.
+	 * : Branch to track. Default: the repository's main branch.
 	 *
 	 * [--subdir=<path>]
 	 * : Folder inside the repository.
@@ -90,6 +90,12 @@ class Git_Pilot_CLI {
 		$pkg = array_merge( Git_Pilot_Store::package_defaults(), Git_Pilot_Admin::sanitize_package( $in ) );
 		if ( ! empty( $assoc['token'] ) ) {
 			$pkg['token'] = Git_Pilot_Crypto::encrypt( $assoc['token'] );
+		}
+		if ( empty( $assoc['branch'] ) ) {
+			$main = Git_Pilot_Provider::for_package( $pkg, true )->default_branch();
+			if ( ! is_wp_error( $main ) ) {
+				$pkg['branch'] = $main;
+			}
 		}
 		$auto = 'auto' === $pkg['type'];
 		$note = Git_Pilot_Admin::resolve_type( $pkg );

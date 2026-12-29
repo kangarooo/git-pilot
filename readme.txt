@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.8.0
+Stable tag: 1.9.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,11 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.9.0 =
+* "Add from a link" on the Packages screen: paste a public or private repository link and it is added and installed with your saved token.
+* Bitbucket and GitLab tabs (self-hosted GitLab too) with "Obtain a token", repository lists and automatic webhooks.
+* The repository's own main branch is used when it is not called "main".
 
 = 1.8.0 =
 * New GitHub tab with one button, "Obtain a GitHub token", a token field and "Save GitHub token". All GitHub connection options moved there from Settings.

@@ -56,6 +56,7 @@ class Git_Pilot_Store {
 			'notify_on'     => 'failure',  // none | failure | all.
 			'github_client' => '',         // OAuth App client ID for the device-code sign-in.
 			'tokens'        => array(),    // host => encrypted token (account-wide tokens).
+			'gitlab_host'   => '',         // Self-hosted GitLab from the GitLab tab; '' = gitlab.com.
 			'github_apps'   => array(),    // One-click GitHub connections, see Git_Pilot_GitHub_App.
 			'self_update'   => 'on', // on | off: keep Git Pilot itself updated (older versions also saved when_token = on).
 		);

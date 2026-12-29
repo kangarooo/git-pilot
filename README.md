@@ -47,7 +47,7 @@ The Plugins screen shows, for Git Pilot and every plugin it deploys, when it was
 ## Quick start
 
 1. **Git Pilot → Add package**, paste the repository URL (e.g. `https://github.com/you/my-plugin`) and the branch. Theme or plugin is detected for you.
-2. Private repo? Paste a token (GitHub fine-grained token with *Contents: read*; GitLab `read_api`; Bitbucket access token or `user:app_password`; Gitea token) — or open the **GitHub** tab and press **Obtain a GitHub token**.
+2. Private repo? Paste a token (GitHub fine-grained token with *Contents: read*; GitLab `read_api`; Bitbucket access token or `user:app_password`; Gitea token) — or open the **GitHub**, **Bitbucket** or **GitLab** tab, press **Obtain a token**, then paste the repository link on the Packages screen: it is added and installed for you.
 3. **Deploy latest**.
 4. Copy the webhook URL + secret from the package's Edit screen into your repository's webhook settings. From now on every push deploys.
 
