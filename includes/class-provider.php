@@ -470,6 +470,11 @@ class Git_Pilot_Provider {
 		}
 	}
 
+	/** GitHub's classic token page with name and access filled in: one button to press, no repositories to choose. */
+	public static function quick_token_page() {
+		return 'https://github.com/settings/tokens/new?scopes=repo&description=' . rawurlencode( 'Git Pilot ' . (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+	}
+
 	/**
 	 * Ask github.com who a token belongs to.
 	 *

@@ -10,7 +10,7 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 |---|---|
 | **Git hosts** | GitHub, GitHub Enterprise, GitLab (cloud & self-hosted), Bitbucket Cloud, Gitea, Forgejo, Codeberg |
 | **Public repos** | Work with no login and no token |
-| **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). **Connect GitHub automatically**: GitHub opens with everything filled in, you press Create, choose repositories and come back connected, with nothing to copy. The site gets read-only access and makes its own 1-hour tokens. Works on localhost and firewalled staging. Prefer a token? **Get your GitHub token** opens a pre-filled page and the paste box checks it before saving |
+| **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). **Connect GitHub automatically**: GitHub opens with everything filled in, you press Create, choose repositories and come back connected, with nothing to copy. The site gets read-only access and makes its own 1-hour tokens. Works on localhost and firewalled staging. Prefer a token? **Get your GitHub token** opens a pre-filled page: press Generate, copy, paste, done |
 | **Auto-pull on push** | Per-package webhook URL + secret. Signatures verified (GitHub/Gitea/Forgejo/Bitbucket HMAC-SHA256, GitLab token). Only pushes to the tracked branch (or tags) deploy |
 | **Polling fallback** | Cron checks for new commits every 5/15/60 min for sites the git host can't reach |
 | **Choose the version** | **List branches / Show commits / List tags** buttons right on the Add/Edit form (work before saving; click a branch to use it), and Commits / Branches / Tags buttons on every package. Deploy any of them, or type any SHA/tag/branch |
@@ -25,7 +25,7 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 | **Monorepos** | Deploy a sub-folder of a repository |
 | **After deploy** | Clears OPcache, object cache and common page caches (WP Rocket, W3TC, Super Cache, LiteSpeed, SiteGround, Fastest Cache, Autoptimize, Breeze, Cache Enabler) |
 | **Log & email** | Deploy log with commit, trigger, user, duration; email on failure / waiting update / every deploy |
-| **Updates itself** | As soon as an access token is added, Git Pilot keeps itself updated from this repository through the normal WordPress updater (auto-updates on). Settings: *when a token is added* (default), *always*, *never* |
+| **Updates itself** | Git Pilot is a fixed row in its own package list and keeps itself updated from this repository through the normal WordPress updater, no token needed. Can be switched off in Settings |
 | **WP-CLI** | `wp git-pilot add|list|deploy|commits|pin|unpin|check|backups|restore|export|import|self-update` |
 | **Multisite** | Network-admin screen, one config for the network |
 | **No git binary needed** | Uses each host's archive API, so it runs on shared hosting |
@@ -38,9 +38,9 @@ Download the zip of this repository (Code → Download ZIP), upload it in **Plug
 wp plugin install https://github.com/kangarooo/git-pilot/archive/refs/heads/main.zip --activate
 ```
 
-Git Pilot updates itself once you add any access token (or choose *Always* under **Settings → Update Git Pilot itself**). New versions show up in Dashboard → Updates and install automatically.
+Git Pilot updates itself (switch it off under **Settings → Update Git Pilot itself**). New versions show up in Dashboard → Updates and install automatically.
 
-No token and automatic updates off? A banner on Git Pilot's screens (and a link on the Plugins screen) offers **Update Git Pilot now** whenever a newer version exists — it works without a token. `wp git-pilot self-update` does the same from the command line.
+Automatic updates off? A banner on Git Pilot's screens (and a link on the Plugins screen) offers **Update Git Pilot now** whenever a newer version exists — it works without a token. `wp git-pilot self-update` does the same from the command line.
 
 The Plugins screen shows, for Git Pilot and every plugin it deploys, when it was last updated, whether it is up to date, and whether auto-update is on.
 

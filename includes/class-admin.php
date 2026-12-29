@@ -34,16 +34,8 @@ class Git_Pilot_Admin {
 		}
 		$format = get_option( 'date_format' ) . ' H:i';
 		if ( Git_Pilot_Self_Update::basename() === $file ) {
-			$remote  = Git_Pilot_Self_Update::remote();
-			$updated = (int) filemtime( GIT_PILOT_FILE );
-			$checked = is_wp_error( $remote ) || empty( $remote['checked'] ) ? 0 : $remote['checked'];
-			if ( is_wp_error( $remote ) ) {
-				$state = array( 'unknown', 'could not check for updates: ' . $remote->get_error_message() );
-			} elseif ( version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
-				$state = array( 'update', 'update available: ' . $remote['version'] );
-			} else {
-				$state = array( 'latest', 'up to date' );
-			}
+			$state = Git_Pilot_Self_Update::state();
+			list( , , $checked, $updated ) = $state;
 			$auto = Git_Pilot_Self_Update::enabled() ? 'auto-update on' : 'auto-update off';
 			$link = self::url( array( 'view' => 'settings' ) );
 		} else {
@@ -209,6 +201,9 @@ class Git_Pilot_Admin {
 		if ( '' === $clean['repo'] || '' === $clean['slug'] ) {
 			self::back( 'Repository and folder name are required.', 'error', array( 'view' => 'edit', 'id' => $id ) );
 		}
+		if ( 'theme' !== $clean['type'] && dirname( Git_Pilot_Self_Update::basename() ) === $clean['slug'] ) {
+			self::back( 'Git Pilot is already in the list and updates itself.', 'error' );
+		}
 		$existing = $id ? Git_Pilot_Store::get( $id ) : null;
 		$pkg      = $existing ? array_merge( $existing, $clean ) : $clean;
 		$pkg      = array_merge( Git_Pilot_Store::package_defaults(), $pkg );
@@ -319,6 +314,7 @@ class Git_Pilot_Admin {
 
 	public static function action_check_all() {
 		self::guard( 'check_all' );
+		Git_Pilot_Self_Update::check_now();
 		$n = 0;
 		foreach ( Git_Pilot_Store::all() as $pkg ) {
 			$pkg['checked_at'] = 0;
@@ -354,7 +350,7 @@ class Git_Pilot_Admin {
 		$settings['poll_interval'] = isset( $in['poll_interval'] ) && in_array( $in['poll_interval'], array( 'git_pilot_5min', 'git_pilot_15min', 'hourly', 'twicedaily', 'never' ), true ) ? $in['poll_interval'] : 'git_pilot_15min';
 		$settings['notify_email']  = sanitize_email( isset( $in['notify_email'] ) ? $in['notify_email'] : '' );
 		$settings['notify_on']     = isset( $in['notify_on'] ) && in_array( $in['notify_on'], array( 'none', 'failure', 'all' ), true ) ? $in['notify_on'] : 'failure';
-		$settings['self_update']   = isset( $in['self_update'] ) && in_array( $in['self_update'], array( 'when_token', 'on', 'off' ), true ) ? $in['self_update'] : 'when_token';
+		$settings['self_update']   = isset( $in['self_update'] ) && 'off' === $in['self_update'] ? 'off' : 'on';
 		$settings['github_client'] = preg_replace( '/[^A-Za-z0-9._\-]/', '', isset( $in['github_client'] ) ? $in['github_client'] : '' );
 
 		$host  = strtolower( preg_replace( '/[^A-Za-z0-9.\-:]/', '', isset( $in['token_host'] ) ? $in['token_host'] : '' ) );
@@ -590,7 +586,7 @@ class Git_Pilot_Admin {
 				'<div class="notice notice-info"><p>Git Pilot <strong>%s</strong> is available (you run %s). %s <a class="button button-primary" href="%s">Update Git Pilot now</a></p></div>',
 				esc_html( $new['version'] ),
 				esc_html( GIT_PILOT_VERSION ),
-				Git_Pilot_Self_Update::enabled() ? 'It will also install by itself shortly.' : 'Automatic updates are off (no token saved), so use the button.',
+				Git_Pilot_Self_Update::enabled() ? 'It will also install by itself shortly.' : 'Automatic updates are off, so use the button.',
 				esc_url( self::action_url( 'self_update' ) )
 			);
 		}
@@ -635,11 +631,11 @@ class Git_Pilot_Admin {
 		$all = Git_Pilot_Store::all();
 		if ( ! $all ) {
 			printf( '<div class="gp-box"><h2>No packages yet</h2><p>Link a plugin or theme to a Git repository. Public repositories need no login; private ones need an access token or the GitHub code sign-in (Settings).</p><p><a class="button button-primary" href="%s">Add package</a></p></div>', esc_url( self::url( array( 'view' => 'edit' ) ) ) );
-			return;
 		}
 		$refreshed = 0;
 		printf( '<p style="margin-top:12px"><a class="button" href="%s">Check all for updates now</a></p>', esc_url( self::action_url( 'check_all' ) ) );
 		echo '<table class="widefat striped" style="margin-top:16px"><thead><tr><th>Package</th><th>Repository</th><th>Tracks</th><th>Installed version</th><th>Deployed</th><th>Auto-pull</th><th>Actions</th></tr></thead><tbody>';
+		self::self_row();
 		foreach ( $all as $p ) {
 			$prov = Git_Pilot_Provider::for_package( $p );
 			echo '<tr><td><strong>' . esc_html( $p['slug'] ) . '</strong> <span class="gp-badge">' . esc_html( $p['type'] ) . '</span>';
@@ -676,6 +672,32 @@ class Git_Pilot_Admin {
 			echo '</td></tr>';
 		}
 		echo '</tbody></table>';
+	}
+
+	/** Git Pilot itself: always first in the list, cannot be removed or edited, updates itself. */
+	private static function self_row() {
+		list( $state, $label, $checked, $updated ) = Git_Pilot_Self_Update::state();
+		$badge = array(
+			'latest' => 'gp-ok',
+			'update' => 'gp-pending',
+		);
+		$repo  = 'https://github.com/' . Git_Pilot_Self_Update::REPO;
+		echo '<tr id="gp-self"><td><strong>git-pilot</strong> <span class="gp-badge">plugin</span><span class="gp-badge">built in</span></td>';
+		printf( '<td><a href="%s" target="_blank" rel="noopener">%s</a><br><small>GitHub</small></td><td>%s</td>', esc_url( $repo ), esc_html( Git_Pilot_Self_Update::REPO ), esc_html( Git_Pilot_Self_Update::BRANCH ) );
+		printf(
+			'<td><strong>%s</strong><br><small>updated %s</small><br><span class="gp-badge %s">%s</span>%s</td>',
+			esc_html( GIT_PILOT_VERSION ),
+			esc_html( wp_date( get_option( 'date_format' ) . ' H:i', $updated ) ),
+			esc_attr( isset( $badge[ $state ] ) ? $badge[ $state ] : '' ),
+			esc_html( $label ),
+			$checked ? ' <small title="last checked">' . esc_html( human_time_diff( $checked ) ) . ' ago</small>' : ''
+		);
+		echo '<td><em>through WordPress updates</em></td><td>' . ( Git_Pilot_Self_Update::enabled() ? 'automatic' : 'off' ) . '</td><td>';
+		if ( 'update' === $state ) {
+			printf( '<a class="button button-primary" href="%s">Update now</a> ', esc_url( self::action_url( 'self_update' ) ) );
+		}
+		printf( '<a class="button" href="%s">Check</a> ', esc_url( self::action_url( 'self_check' ) ) );
+		printf( '<a class="button" href="%s">Settings</a></td></tr>', esc_url( self::url( array( 'view' => 'settings' ) ) ) );
 	}
 
 	/** "1.7.2 · updated 20 Dec 2026 · latest" block. */
@@ -1024,14 +1046,15 @@ class Git_Pilot_Admin {
 				<label>&nbsp; Organization, if the repositories belong to one: <input name="org" class="code" size="18" placeholder="(my own account)"></label></p>
 				<p class="description">Nothing to copy. GitHub opens: press <em>Create GitHub App</em>, choose repositories, press <em>Install</em>, and you come back here connected. This site gets read-only access to the code you choose.</p>
 			</form>
-			<details<?php echo isset( $s['tokens']['github.com'] ) ? ' open' : ''; ?>>
-				<summary style="cursor:pointer">Or copy and paste a token</summary>
-				<form method="post" action="<?php echo esc_url( $post ); ?>">
-					<input type="hidden" name="action" value="git_pilot_github_token"><?php wp_nonce_field( 'git_pilot_github_token' ); ?>
-					<p>1. <a class="button" target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::token_page( 'github' ) ); ?>">Get your GitHub token</a> &nbsp;Name, expiry and read access are filled in. Under <em>Repository access</em> choose your repositories, then press <em>Generate token</em> and copy it.</p>
-					<p>2. <input name="token" type="password" class="regular-text code" autocomplete="new-password" placeholder="<?php echo isset( $s['tokens']['github.com'] ) ? 'a token is saved; paste to replace it' : 'paste the token here'; ?>"> <button class="button">Save and check</button></p>
-				</form>
-			</details>
+			<hr>
+			<h3>Or copy and paste a token</h3>
+			<form method="post" id="gp-paste" action="<?php echo esc_url( $post ); ?>">
+				<input type="hidden" name="action" value="git_pilot_github_token"><?php wp_nonce_field( 'git_pilot_github_token' ); ?>
+				<p>1. <a class="button button-primary" target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::quick_token_page() ); ?>">Get your GitHub token</a> &nbsp;GitHub opens with everything ticked. Scroll down, press the green <em>Generate token</em> button and copy the code.</p>
+				<p>2. <input name="token" type="password" class="regular-text code" autocomplete="new-password" placeholder="<?php echo isset( $s['tokens']['github.com'] ) ? 'a token is saved; paste to replace it' : 'paste the code here'; ?>"> <button class="button">Save</button> &nbsp;Saved and checked as soon as you paste.</p>
+				<p class="description">Works for all your private repositories. GitHub gives this kind of token read <strong>and write</strong> access to all of them, and it stops working on the expiry date shown on that page. Safer: a <a target="_blank" rel="noopener" href="<?php echo esc_url( Git_Pilot_Provider::token_page( 'github' ) ); ?>">read-only token for chosen repositories</a>, pasted in the same box.</p>
+			</form>
+			<script>document.querySelector('#gp-paste [name=token]').addEventListener('paste',function(){var f=this.form;setTimeout(function(){if(f.token.value.trim())f.submit();},50);});</script>
 		</div>
 		<?php
 	}
@@ -1067,17 +1090,16 @@ class Git_Pilot_Admin {
 				<tr><th>Update Git Pilot itself</th><td>
 					<?php
 					$su_opts = array(
-						'when_token' => 'Automatically once an access token is added (default)',
-						'on'         => 'Always, even without a token',
-						'off'        => 'Never',
+						'on'  => 'Automatically (default)',
+						'off' => 'Only when I press the update button',
 					);
 					foreach ( $su_opts as $k => $l ) {
-						printf( '<label><input type="radio" name="s[self_update]" value="%s" %s> %s</label><br>', esc_attr( $k ), checked( $s['self_update'], $k, false ), esc_html( $l ) );
+						printf( '<label><input type="radio" name="s[self_update]" value="%s" %s> %s</label><br>', esc_attr( $k ), checked( 'off' === $s['self_update'] ? 'off' : 'on', $k, false ), esc_html( $l ) );
 					}
 					printf(
-						'<p class="description">Updates come from github.com/%s and install through the normal WordPress updater. Now: <strong>%s</strong>, version %s. <a href="%s">Check now</a>. The <em>Update Git Pilot now</em> button (shown when a new version exists) works in every mode, with or without a token.</p>',
+						'<p class="description">Updates come from github.com/%s and install through the normal WordPress updater. Now: <strong>%s</strong>, version %s. <a href="%s">Check now</a>. The <em>Update Git Pilot now</em> button (shown when a new version exists) works either way. No token is needed.</p>',
 						esc_html( Git_Pilot_Self_Update::REPO ),
-						Git_Pilot_Self_Update::enabled() ? 'on' : 'off' . ( 'when_token' === $s['self_update'] ? ' (no token saved yet)' : '' ),
+						Git_Pilot_Self_Update::enabled() ? 'on' : 'off',
 						esc_html( GIT_PILOT_VERSION ),
 						esc_url( self::action_url( 'self_check' ) )
 					);

@@ -57,7 +57,7 @@ class Git_Pilot_Store {
 			'github_client' => '',         // OAuth App client ID for the device-code sign-in.
 			'tokens'        => array(),    // host => encrypted token (account-wide tokens).
 			'github_apps'   => array(),    // One-click GitHub connections, see Git_Pilot_GitHub_App.
-			'self_update'   => 'when_token', // when_token | on | off: keep Git Pilot itself updated.
+			'self_update'   => 'on', // on | off: keep Git Pilot itself updated (older versions also saved when_token = on).
 		);
 		$saved = get_site_option( self::SETTINGS, array() );
 		return array_merge( $defaults, is_array( $saved ) ? $saved : array() );

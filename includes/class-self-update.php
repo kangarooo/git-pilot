@@ -3,8 +3,7 @@
  * Keeps Git Pilot itself up to date from its own GitHub repository, through WordPress's normal
  * plugin updater (Dashboard → Updates, Plugins screen, auto-updates).
  *
- * Default: switched on automatically as soon as any access token is saved (account token, GitHub code
- * sign-in or a package token). Can be forced on or off in Settings. A saved GitHub token is used for the
+ * On by default, with or without a token; can be switched off in Settings. A saved GitHub token is used for the
  * check (higher API limits); the repository is public, so a failing token falls back to an anonymous check.
  *
  * @package Git_Pilot
@@ -34,32 +33,9 @@ class Git_Pilot_Self_Update {
 		return plugin_basename( GIT_PILOT_FILE );
 	}
 
-	/** Is any access token saved anywhere? */
-	public static function has_token() {
-		if ( array_filter( Git_Pilot_Store::settings()['tokens'] ) || Git_Pilot_GitHub_App::apps() ) {
-			return true;
-		}
-		foreach ( Git_Pilot_Store::all() as $pkg ) {
-			if ( '' !== $pkg['token'] ) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/** when_token (default) | on | off. */
+	/** On unless switched off in Settings. */
 	public static function enabled() {
-		if ( self::$force ) {
-			return true;
-		}
-		$mode = Git_Pilot_Store::settings()['self_update'];
-		if ( 'on' === $mode ) {
-			return true;
-		}
-		if ( 'off' === $mode ) {
-			return false;
-		}
-		return self::has_token();
+		return self::$force || 'off' !== Git_Pilot_Store::settings()['self_update'];
 	}
 
 	/** Best GitHub token available: account token for github.com, else any github.com package token. */
@@ -265,6 +241,20 @@ class Git_Pilot_Self_Update {
 			return null;
 		}
 		return $remote;
+	}
+
+	/** What screens show about Git Pilot itself: [ state, label, checked timestamp, updated timestamp ]. */
+	public static function state() {
+		$remote  = self::remote();
+		$updated = (int) filemtime( GIT_PILOT_FILE );
+		if ( is_wp_error( $remote ) ) {
+			return array( 'unknown', 'could not check for updates: ' . $remote->get_error_message(), 0, $updated );
+		}
+		$checked = empty( $remote['checked'] ) ? 0 : (int) $remote['checked'];
+		if ( version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) ) {
+			return array( 'update', 'update available: ' . $remote['version'], $checked, $updated );
+		}
+		return array( 'latest', 'up to date', $checked, $updated );
 	}
 
 	/**

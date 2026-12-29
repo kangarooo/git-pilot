@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.6.0
+Stable tag: 1.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,11 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.7.0 =
+* Copy-and-paste GitHub token: one button opens GitHub with everything ticked, press Generate, copy, paste; it saves and checks itself.
+* Git Pilot is always first in its own package list (version, last update, status) and cannot be removed there.
+* Git Pilot now updates itself by default, with or without a token. Can be switched off in Settings.
 
 = 1.6.0 =
 * Plugins screen shows, for Git Pilot and every plugin it deploys: last updated, up to date or update available, and whether auto-update is on.
