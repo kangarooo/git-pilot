@@ -35,6 +35,38 @@ class Git_Pilot_Webhook {
 		return rest_url( 'git-pilot/v1/hook/' . $pkg['id'] );
 	}
 
+	/** When the git host last reached this package's address, 0 = never. Kept apart from the package, as it can arrive mid-deploy. */
+	public static function seen( $id ) {
+		return (int) get_site_option( 'git_pilot_hook_seen_' . $id, 0 );
+	}
+
+	/** Set up the webhook at the git host and remember the outcome. True or WP_Error. */
+	public static function connect( array $pkg ) {
+		$res = Git_Pilot_Provider::ensure_webhook( $pkg, self::url( $pkg ) );
+		Git_Pilot_Store::patch( $pkg['id'], array( 'hook_state' => is_wp_error( $res ) ? $res->get_error_message() : 'on' ) );
+		return $res;
+	}
+
+	/**
+	 * Set up missing webhooks for every package that updates on push and has a token.
+	 *
+	 * @param bool $retry Also try packages that failed before.
+	 * @return array{0:int,1:int} Webhooks set up, and failed.
+	 */
+	public static function connect_all( $retry = false ) {
+		$out = array( 0, 0 );
+		foreach ( Git_Pilot_Store::all() as $pkg ) {
+			if ( 'on' === $pkg['hook_state'] || ( '' !== $pkg['hook_state'] && ! $retry ) || 'off' === $pkg['mode'] ) {
+				continue;
+			}
+			if ( ! Git_Pilot_Provider::can_webhook( $pkg ) || '' === Git_Pilot_Store::token_for( $pkg ) ) {
+				continue;
+			}
+			++$out[ is_wp_error( self::connect( $pkg ) ) ? 1 : 0 ];
+		}
+		return $out;
+	}
+
 	/** Verify the request against the package secret. */
 	public static function verify( WP_REST_Request $request, $secret ) {
 		$body = $request->get_body();
@@ -109,6 +141,7 @@ class Git_Pilot_Webhook {
 		if ( ! $pkg || ! self::verify( $request, $pkg['secret'] ) ) {
 			return new WP_REST_Response( array( 'ok' => false, 'error' => 'Unknown package or bad secret/signature.' ), 401 );
 		}
+		update_site_option( 'git_pilot_hook_seen_' . $pkg['id'], time() );
 		$event = strtolower( (string) ( $request->get_header( 'x_github_event' ) ?: $request->get_header( 'x_gitea_event' ) ?: $request->get_header( 'x_gitlab_event' ) ?: $request->get_header( 'x_event_key' ) ) );
 		if ( 'ping' === $event ) {
 			return new WP_REST_Response( array( 'ok' => true, 'pong' => true ) );
@@ -189,6 +222,15 @@ class Git_Pilot_Webhook {
 		}
 		ignore_user_abort( true );
 		$result = Git_Pilot_Deployer::deploy( $pkg['id'], $ref, $trigger, $ref_label );
+		if ( is_wp_error( $result ) && 'git_pilot_locked' === $result->get_error_code() ) {
+			// The running deploy looks for newer commits when it is done.
+			set_site_transient( 'git_pilot_again_' . $pkg['id'], 1, 10 * MINUTE_IN_SECONDS );
+			return new WP_REST_Response( array( 'ok' => true, 'status' => 'queued' ) );
+		}
+		if ( get_site_transient( 'git_pilot_again_' . $pkg['id'] ) ) {
+			delete_site_transient( 'git_pilot_again_' . $pkg['id'] );
+			Git_Pilot_Poller::check( Git_Pilot_Store::get( $pkg['id'] ), 'poll' );
+		}
 		if ( is_wp_error( $result ) ) {
 			return new WP_REST_Response( array( 'ok' => false, 'error' => $result->get_error_message() ), 500 );
 		}

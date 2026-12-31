@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.14.0
+Stable tag: 1.15.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,14 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.15.0 =
+* Instant updates: webhooks are set up by themselves for every package a saved token allows, also for packages added before the token. The list shows which packages are instant and why others are not; "Make updates instant" tries again.
+* "Check" and "Check all for updates now" install what they find, unless a package is pinned, waits for approval or has auto-pull off.
+* Opening the package list starts the install of new commits it finds in the background.
+* A push that arrives while another is installing is no longer missed.
+* During an update the plugin or theme folder is missing only for an instant, and an update interrupted by the server repairs itself.
+* Git Pilot's own updates install at the next scheduled check instead of up to half a day later.
 
 = 1.14.0 =
 * Renamed or moved a repository? Git Pilot follows the git host's redirect and saves the new link, with a log entry.

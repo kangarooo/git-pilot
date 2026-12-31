@@ -34,12 +34,27 @@ if ( preg_match( '#^/repos/([^/]+/[^/]+)(/.*)?$#', $path, $m ) ) {
 	answer( array( 'message' => 'Not Found' ), 404 );
 }
 
+if ( preg_match( '#^/hooks(?:/(\d+))?$#', $rest, $m ) ) {
+	if ( empty( $state['hooks_allowed'] ) || empty( $_SERVER['HTTP_AUTHORIZATION'] ) ) {
+		answer( array( 'message' => 'Not Found' ), 404 );
+	}
+	$file  = getenv( 'FAKE_GITHUB_STATE' ) . '.hooks';
+	$hooks = json_decode( file_get_contents( $file ), true );
+	if ( 'GET' === $_SERVER['REQUEST_METHOD'] ) {
+		answer( $hooks );
+	}
+	$body = json_decode( file_get_contents( 'php://input' ), true );
+	$id   = isset( $m[1] ) ? (int) $m[1] : count( $hooks ) + 1;
+	$hooks[ $id - 1 ] = array( 'id' => $id, 'config' => $body['config'] );
+	file_put_contents( $file, json_encode( $hooks ) );
+	answer( $hooks[ $id - 1 ], isset( $m[1] ) ? 200 : 201 );
+}
 if ( '' === $rest ) {
 	answer( array( 'full_name' => $state['name'], 'default_branch' => 'main' ) );
 }
 if ( preg_match( '#^/commits/(.+)$#', $rest, $m ) ) {
 	$sha = isset( $state['commits'][ $m[1] ] ) ? $m[1] : $state['head'];
-	answer( array( 'sha' => $sha, 'commit' => array( 'message' => 'commit ' . $sha[0], 'author' => array( 'name' => 'T', 'date' => '2026-01-01T00:00:00Z' ) ) ) );
+	answer( array( 'sha' => $sha, 'commit' => array( 'message' => 'commit ' . $sha[0], 'author' => array( 'name' => 'T', 'date' => '2026-01-01T00:00:00Z' ), 'committer' => array( 'date' => '2026-01-01T00:00:00Z' ) ) ) );
 }
 if ( preg_match( '#^/zipball/(\w+)$#', $rest, $m ) ) {
 	$tmp = tempnam( sys_get_temp_dir(), 'fgh' );
@@ -57,7 +72,11 @@ if ( preg_match( '#^/zipball/(\w+)$#', $rest, $m ) ) {
 if ( preg_match( '#^/contents/(.+)$#', $rest, $m ) ) {
 	parse_str( (string) $query, $q );
 	if ( isset( $state['commits'][ $q['ref'] ][ $m[1] ] ) ) {
-		echo $state['commits'][ $q['ref'] ][ $m[1] ];
+		$text = $state['commits'][ $q['ref'] ][ $m[1] ];
+		if ( false === strpos( $_SERVER['HTTP_ACCEPT'], 'raw' ) ) {
+			answer( array( 'content' => base64_encode( $text ) ) );
+		}
+		echo $text;
 		exit;
 	}
 }

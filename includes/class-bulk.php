@@ -112,7 +112,7 @@ class Git_Pilot_Bulk {
 			$msg .= ( '' !== $res['version'] ? ' Installed version ' . $res['version'] . '.' : ' Installed.' ) . ' Activate it on the ' . ( 'theme' === $pkg['type'] ? 'Themes' : 'Plugins' ) . ' page.';
 		}
 		if ( '' !== $token && Git_Pilot_Provider::can_webhook( $pkg ) ) {
-			$hook = Git_Pilot_Provider::ensure_webhook( $pkg, Git_Pilot_Webhook::url( $pkg ) );
+			$hook = Git_Pilot_Webhook::connect( $pkg );
 			$msg .= is_wp_error( $hook ) ? ' Webhook not set up, so new pushes are found by the scheduled check: ' . $hook->get_error_message() : ( 'linked' === $state ? ' The next push also replaces that folder.' : ' New pushes install by themselves.' );
 		} else {
 			$msg .= ' New pushes are found by the scheduled check.';
@@ -238,6 +238,7 @@ class Git_Pilot_Bulk {
 	public static function unlink( array $pkg ) {
 		$hook = Git_Pilot_Provider::remove_webhook( $pkg, Git_Pilot_Webhook::url( $pkg ) );
 		Git_Pilot_Store::delete( $pkg['id'] );
+		delete_site_option( 'git_pilot_hook_seen_' . $pkg['id'] );
 		return $hook;
 	}
 

@@ -45,6 +45,7 @@ class Git_Pilot_Store {
 			'latest_msg'    => '',
 			'latest_date'   => '',
 			'checked_at'    => 0,
+			'hook_state'    => '',         // '' = webhook not tried yet, 'on' = set up at the git host, else why not.
 		);
 	}
 

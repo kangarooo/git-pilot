@@ -17,7 +17,7 @@ class Git_Pilot_Admin {
 
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
-		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'update_all', 'self_update', 'app_start', 'app_remove', 'host_token', 'hook', 'quick_add', 'rename' );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'update_all', 'self_update', 'app_start', 'app_remove', 'host_token', 'hook', 'quick_add', 'rename', 'hook_all' );
 		foreach ( $actions as $a ) {
 			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
 		}
@@ -261,7 +261,7 @@ class Git_Pilot_Admin {
 		}
 		$pkg   = Git_Pilot_Store::save( $pkg );
 		if ( ! empty( $input['hook'] ) && ! is_wp_error( $probe ) && Git_Pilot_Provider::can_webhook( $pkg ) && '' !== Git_Pilot_Store::token_for( $pkg ) ) {
-			$hook       = Git_Pilot_Provider::ensure_webhook( $pkg, Git_Pilot_Webhook::url( $pkg ) );
+			$hook       = Git_Pilot_Webhook::connect( $pkg );
 			$type_note .= is_wp_error( $hook ) ? ' Webhook not set up: ' . $hook->get_error_message() : '';
 			$hook_note  = is_wp_error( $hook ) ? '' : ' Webhook set up.';
 		}
@@ -338,11 +338,11 @@ class Git_Pilot_Admin {
 		self::guard( 'check' );
 		$id  = sanitize_key( self::req( 'id' ) );
 		$pkg = Git_Pilot_Store::get( $id );
-		$res = $pkg ? Git_Pilot_Poller::check( $pkg, 'check' ) : new WP_Error( 'x', 'Unknown package.' );
+		$res = $pkg ? Git_Pilot_Poller::check_and_install( $pkg ) : new WP_Error( 'x', 'Unknown package.' );
 		if ( is_wp_error( $res ) ) {
 			self::back( $res->get_error_message(), 'error' );
 		}
-		self::back( null === $res ? 'Up to date.' : sprintf( 'Update available: %s %s', $res['short'], $res['message'] ), null === $res ? 'success' : 'warning' );
+		self::back( $pkg['slug'] . ': ' . $res['message'] . '.', 'available' === $res['state'] ? 'warning' : 'success' );
 	}
 
 	public static function action_self_update() {
@@ -396,16 +396,53 @@ class Git_Pilot_Admin {
 
 	public static function action_check_all() {
 		self::guard( 'check_all' );
+		ignore_user_abort( true );
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		}
 		Git_Pilot_Self_Update::check_now();
-		$n = 0;
+		$found  = array();
+		$failed = array();
 		foreach ( Git_Pilot_Store::all() as $pkg ) {
-			$pkg['checked_at'] = 0;
-			$fresh             = Git_Pilot_Poller::refresh( $pkg );
-			if ( 'update' === Git_Pilot_Poller::status( $fresh )[0] ) {
-				++$n;
+			$res = Git_Pilot_Poller::check_and_install( $pkg );
+			if ( is_wp_error( $res ) ) {
+				$failed[] = $pkg['slug'] . ' (' . $res->get_error_message() . ')';
+			} elseif ( 'latest' !== $res['state'] ) {
+				$found[] = $pkg['slug'] . ' ' . $res['message'];
 			}
 		}
-		self::back( 0 === $n ? 'Everything is on the latest version.' : sprintf( '%d package(s) have an update available.', $n ), 0 === $n ? 'success' : 'warning' );
+		$msg = ( $found ? implode( '; ', $found ) . '.' : '' ) . ( $failed ? ' Problems: ' . implode( '; ', $failed ) . '.' : '' );
+		self::back( '' !== $msg ? trim( $msg ) : 'Everything is on the latest version.', $failed ? 'error' : 'success' );
+	}
+
+	/** Set up all missing webhooks. */
+	public static function action_hook_all() {
+		self::guard( 'hook_all' );
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 300 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		}
+		list( $ok, $bad ) = Git_Pilot_Webhook::connect_all( true );
+		self::back( sprintf( 'Webhooks set up: %d.', $ok ) . ( $bad ? sprintf( ' Not possible for %d; the reason is in the Auto-pull column.', $bad ) : '' ), $bad ? 'warning' : 'success' );
+	}
+
+	/** When a push reaches this package: at once, or at the next scheduled check and why. */
+	private static function speed_cell( array $p ) {
+		if ( 'off' === $p['mode'] ) {
+			return;
+		}
+		$seen = Git_Pilot_Webhook::seen( $p['id'] );
+		if ( $seen ) {
+			echo '<br><span class="gp-badge gp-ok" title="last message from the git host: ' . esc_attr( human_time_diff( $seen ) ) . ' ago">instant</span>';
+			return;
+		}
+		if ( 'on' === $p['hook_state'] ) {
+			echo '<br><span class="gp-badge">instant</span> <small>webhook set up, no message received yet</small>';
+			return;
+		}
+		$every = array( 'git_pilot_5min' => 'every 5 min', 'git_pilot_15min' => 'every 15 min', 'hourly' => 'hourly', 'twicedaily' => 'twice a day', 'never' => 'not checked' );
+		$poll  = Git_Pilot_Store::settings()['poll_interval'];
+		$why   = '' !== $p['hook_state'] ? $p['hook_state'] : ( Git_Pilot_Provider::can_webhook( $p ) && '' === Git_Pilot_Store::token_for( $p ) ? 'No token saved, so no webhook.' : 'No webhook yet.' );
+		echo '<br><span class="gp-badge gp-pending">' . esc_html( $p['poll'] && isset( $every[ $poll ] ) ? $every[ $poll ] : 'not checked' ) . '</span><br><small>' . esc_html( $why ) . '</small>';
 	}
 
 	/** Create or update the webhook on GitHub. */
@@ -413,7 +450,7 @@ class Git_Pilot_Admin {
 		self::guard( 'hook' );
 		$id  = sanitize_key( self::req( 'id' ) );
 		$pkg = Git_Pilot_Store::get( $id );
-		$res = $pkg ? Git_Pilot_Provider::ensure_webhook( $pkg, Git_Pilot_Webhook::url( $pkg ) ) : new WP_Error( 'git_pilot_hook', 'Unknown package.' );
+		$res = $pkg ? Git_Pilot_Webhook::connect( $pkg ) : new WP_Error( 'git_pilot_hook', 'Unknown package.' );
 		if ( is_wp_error( $res ) ) {
 			self::back( 'Webhook not set up. ' . $res->get_error_message(), 'error', array( 'view' => 'edit', 'id' => $id ) );
 		}
@@ -449,7 +486,10 @@ class Git_Pilot_Admin {
 	public static function action_new_secret() {
 		self::guard( 'new_secret' );
 		$id = sanitize_key( self::req( 'id' ) );
-		Git_Pilot_Store::patch( $id, array( 'secret' => wp_generate_password( 40, false, false ) ) );
+		$pkg = Git_Pilot_Store::patch( $id, array( 'secret' => wp_generate_password( 40, false, false ) ) );
+		if ( $pkg && 'on' === $pkg['hook_state'] && ! is_wp_error( Git_Pilot_Webhook::connect( $pkg ) ) ) {
+			self::back( 'New webhook secret created and saved at the git host.', 'success', array( 'view' => 'edit', 'id' => $id ) );
+		}
 		self::back( 'New webhook secret created. Press "Set up webhook for me" again, or update it at your git host.', 'warning', array( 'view' => 'edit', 'id' => $id ) );
 	}
 
@@ -731,7 +771,7 @@ class Git_Pilot_Admin {
 				'<div class="notice notice-info"><p>Git Pilot <strong>%s</strong> is available (you run %s). %s <a class="button button-primary" href="%s">Update Git Pilot now</a></p></div>',
 				esc_html( $new['version'] ),
 				esc_html( GIT_PILOT_VERSION ),
-				Git_Pilot_Self_Update::enabled() ? 'It will also install by itself shortly.' : 'Automatic updates are off, so use the button.',
+				Git_Pilot_Self_Update::enabled() ? 'It also installs by itself at the next scheduled check.' : 'Automatic updates are off, so use the button.',
 				esc_url( self::action_url( 'self_update' ) )
 			);
 		}
@@ -806,6 +846,15 @@ class Git_Pilot_Admin {
 				esc_html( implode( ', ', array_slice( $names, 0, 6 ) ) . ( $more > 0 ? ' and ' . $more . ' more' : '' ) )
 			);
 		}
+		$slow = array_filter(
+			$all,
+			static function ( $p ) {
+				return 'off' !== $p['mode'] && 'on' !== $p['hook_state'] && ! Git_Pilot_Webhook::seen( $p['id'] ) && Git_Pilot_Provider::can_webhook( $p );
+			}
+		);
+		if ( $slow ) {
+			printf( ' <a class="button" href="%s">Make updates instant (%d)</a>', esc_url( self::action_url( 'hook_all' ) ), count( $slow ) );
+		}
 		echo '</p>';
 		printf( '<form method="post" id="gp-packages" action="%s"><input type="hidden" name="action" value="git_pilot_remove">', esc_url( admin_url( 'admin-post.php' ) ) );
 		wp_nonce_field( 'git_pilot_remove' );
@@ -837,7 +886,9 @@ class Git_Pilot_Admin {
 				echo '<em>never</em>';
 			}
 			$modes = array( 'auto' => 'on push', 'approve' => 'needs approval', 'off' => 'off' );
-			echo '</td><td>' . esc_html( $modes[ $p['mode'] ] ) . ( $p['poll'] ? '<br><small>+ polling</small>' : '' ) . '</td><td>';
+			echo '</td><td>' . esc_html( $modes[ $p['mode'] ] );
+			self::speed_cell( $p );
+			echo '</td><td>';
 			printf( '<a class="button button-primary" href="%s">Deploy latest</a> ', esc_url( self::action_url( 'deploy', array( 'id' => $p['id'] ) ) ) );
 			$versions = self::url( array( 'view' => 'versions', 'id' => $p['id'] ) );
 			foreach ( array( 'branches' => 'Branches', 'commits' => 'Commits', 'tags' => 'Tags' ) as $k => $l ) {
@@ -1460,7 +1511,7 @@ class Git_Pilot_Admin {
 						printf( '<option value="%s" %s>%s</option>', esc_attr( $k ), selected( $s['poll_interval'], $k, false ), esc_html( $l ) );
 					}
 					?>
-				</select></td></tr>
+				</select><p class="description">Only a safety net: packages marked <em>instant</em> are updated by a webhook as soon as you push. WordPress runs this check when someone visits the site.</p></td></tr>
 				<tr><th>Email</th><td><input type="email" name="s[notify_email]" class="regular-text" value="<?php echo esc_attr( $s['notify_email'] ); ?>" placeholder="no emails">
 					<select name="s[notify_on]">
 						<option value="failure" <?php selected( $s['notify_on'], 'failure' ); ?>>on failures and waiting updates</option>

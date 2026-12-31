@@ -106,6 +106,10 @@ class Git_Pilot_Self_Update {
 		if ( is_wp_error( $data ) || empty( $data['sha'] ) ) {
 			return is_wp_error( $data ) ? $data : new WP_Error( 'git_pilot_self_update', 'No commit data.' );
 		}
+		$known = get_site_transient( self::TRANSIENT );
+		if ( is_array( $known ) && ! empty( $known['version'] ) && isset( $known['sha'] ) && $known['sha'] === $data['sha'] ) {
+			return array_merge( $known, array( 'auth' => '' !== $token, 'checked' => time() ) ); // Same commit: no second request.
+		}
 		$file = self::api( '/contents/git-pilot.php?ref=' . $data['sha'], $token );
 		if ( is_wp_error( $file ) || empty( $file['content'] ) ) {
 			return is_wp_error( $file ) ? $file : new WP_Error( 'git_pilot_self_update', 'Could not read git-pilot.php.' );
@@ -217,6 +221,26 @@ class Git_Pilot_Self_Update {
 		return $args;
 	}
 
+	/**
+	 * Run by the scheduled check: when a newer Git Pilot exists, let WordPress's own automatic updater install it now
+	 * instead of at its next twice-daily run. That updater respects the site's update settings and can roll back.
+	 */
+	public static function auto_now() {
+		if ( ! self::enabled() || ! is_main_site() ) {
+			return;
+		}
+		$known  = get_site_transient( self::TRANSIENT );
+		$recent = is_array( $known ) && ( isset( $known['error'] ) || ( ! empty( $known['checked'] ) && time() - $known['checked'] < 4 * MINUTE_IN_SECONDS ) );
+		$remote = self::remote( ! $recent );
+		if ( is_wp_error( $remote ) || ! version_compare( $remote['version'], GIT_PILOT_VERSION, '>' ) || get_site_transient( 'git_pilot_self_tried' ) === $remote['version'] ) {
+			return;
+		}
+		set_site_transient( 'git_pilot_self_tried', $remote['version'], 6 * HOUR_IN_SECONDS );
+		delete_site_transient( 'update_plugins' );
+		wp_update_plugins();
+		wp_maybe_auto_update();
+	}
+
 	public static function clear() {
 		delete_site_transient( self::TRANSIENT );
 	}
@@ -311,8 +335,12 @@ class Git_Pilot_Self_Update {
 		return $remote['version'];
 	}
 
-	/** Called after a token is saved: start updating as soon as self-update becomes active. */
+	/** Called after a token is saved: set up the webhooks it allows, and check Git Pilot itself. */
 	public static function token_added() {
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 300 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		}
+		Git_Pilot_Webhook::connect_all( true );
 		if ( self::enabled() ) {
 			self::check_now();
 		}

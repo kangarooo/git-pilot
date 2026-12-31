@@ -11,10 +11,12 @@ defined( 'ABSPATH' ) || exit;
 class Git_Pilot_Poller {
 
 	const HOOK = 'git_pilot_poll';
+	const NOW  = 'git_pilot_poll_now';
 
 	public static function init() {
 		add_filter( 'cron_schedules', array( __CLASS__, 'schedules' ) ); // phpcs:ignore WordPress.WP.CronInterval
 		add_action( self::HOOK, array( __CLASS__, 'run' ) );
+		add_action( self::NOW, array( __CLASS__, 'run' ) );
 		if ( ! wp_next_scheduled( self::HOOK ) ) {
 			self::schedule();
 		}
@@ -48,16 +50,55 @@ class Git_Pilot_Poller {
 
 	public static function deactivate() {
 		wp_clear_scheduled_hook( self::HOOK );
+		wp_clear_scheduled_hook( self::NOW );
 	}
 
 	/** Check every package that has polling on. */
 	public static function run() {
 		foreach ( Git_Pilot_Store::all() as $pkg ) {
+			if ( ! Git_Pilot_Deployer::busy( $pkg['id'] ) ) {
+				Git_Pilot_Deployer::recover( $pkg );
+			}
 			if ( ! $pkg['poll'] || 'off' === $pkg['mode'] || '' === $pkg['deployed_sha'] ) {
 				continue; // Never auto-install something that was not deployed once by hand.
 			}
 			self::check( $pkg, 'poll' );
 		}
+		Git_Pilot_Webhook::connect_all();
+		Git_Pilot_Self_Update::auto_now(); // Last, because it can replace the running plugin.
+	}
+
+	/** May a new commit be installed without asking? Never replaces a folder that was not deployed from Git before. */
+	private static function installs_itself( array $pkg ) {
+		return 'auto' === $pkg['mode'] && '' === $pkg['pinned'] && '' !== $pkg['deployed_sha'];
+	}
+
+	/** Start the scheduled check now, in the background. */
+	private static function start_now() {
+		if ( ! wp_next_scheduled( self::NOW ) ) {
+			wp_schedule_single_event( time(), self::NOW );
+			spawn_cron();
+		}
+	}
+
+	/**
+	 * Look for a new commit and install it when the package updates by itself; else only report it.
+	 *
+	 * @return array|WP_Error state = latest | installed | available, and a message.
+	 */
+	public static function check_and_install( array $pkg ) {
+		$commit = self::check( $pkg, 'check' );
+		if ( is_wp_error( $commit ) ) {
+			return $commit;
+		}
+		if ( null === $commit ) {
+			return array( 'state' => 'latest', 'message' => 'up to date' );
+		}
+		if ( ! self::installs_itself( $pkg ) ) {
+			return array( 'state' => 'available', 'message' => 'update available: ' . $commit['short'] . ' ' . $commit['message'] );
+		}
+		$res = Git_Pilot_Deployer::deploy( $pkg['id'], $commit['sha'], 'check', is_string( $ref = Git_Pilot_Deployer::tracked_ref( $pkg ) ) ? $ref : null );
+		return is_wp_error( $res ) ? $res : array( 'state' => 'installed', 'message' => 'installed ' . ( '' !== $res['version'] ? 'version ' . $res['version'] : $commit['short'] ) );
 	}
 
 	private static function remember( $id, array $commit ) {
@@ -89,6 +130,9 @@ class Git_Pilot_Poller {
 		}
 		Git_Pilot_Store::follow_rename( $pkg, $provider );
 		self::remember( $pkg['id'], $commit );
+		if ( $pkg['poll'] && self::installs_itself( $pkg ) && $commit['sha'] !== $pkg['deployed_sha'] ) {
+			self::start_now();
+		}
 		return Git_Pilot_Store::get( $pkg['id'] );
 	}
 

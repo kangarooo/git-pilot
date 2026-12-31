@@ -12,9 +12,10 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 | **Public repos** | Work with no login and no token |
 | **Private repos** | Access token per package or per host, stored encrypted (AES-256-GCM). **Connect GitHub automatically**: GitHub opens with everything filled in, you press Create, choose repositories and come back connected, with nothing to copy. The site gets read-only access and makes its own 1-hour tokens. Works on localhost and firewalled staging. Prefer a token? **Obtain a GitHub token** (GitHub tab) opens a pre-filled page: press Generate, copy, paste, done |
 | **Auto-pull on push** | Per-package webhook URL + secret. Signatures verified (GitHub/Gitea/Forgejo/Bitbucket HMAC-SHA256, GitLab token). Only pushes to the tracked branch (or tags) deploy |
+| **Instant by default** | With a saved token that may manage webhooks, they are set up for every package by themselves. The list shows which packages are instant and why others wait for the scheduled check |
 | **Polling fallback** | Cron checks for new commits every 5/15/60 min for sites the git host can't reach |
 | **Choose the version** | **List branches / Show commits / List tags** buttons right on the Add/Edit form (work before saving; click a branch to use it), and Commits / Branches / Tags buttons on every package. Deploy any of them, or type any SHA/tag/branch |
-| **Version & status** | Every package shows its installed version (from its own header), when it was last updated, and whether it is the **latest** or has an **update available** (with the new version number). Plugins/themes that were installed some other way are compared by version number. *Check all for updates now* button; `wp git-pilot list` shows the same |
+| **Version & status** | Every package shows its installed version (from its own header), when it was last updated, and whether it is the **latest** or has an **update available** (with the new version number). Plugins/themes that were installed some other way are compared by version number. *Check all for updates now* installs what it finds; `wp git-pilot list` shows the same |
 | **Pin** | Keep a package on one commit; new pushes are recorded as “update waiting” instead of deployed |
 | **Approve mode** | For production: pushes wait for a click (optionally emailed) |
 | **Rollback** | Deploy an older commit, or restore a local backup instantly (last N versions kept on the server — works even if the git host is down) |
@@ -109,7 +110,7 @@ Built after studying Deployer for Git, WP Pusher, Git Updater, Git It Write and 
 
 ## Tests
 
-`php tests/test-rename.php /path/to/throw-away-wordpress` runs the rename tests against a real WordPress and a fake GitHub.
+`php tests/test-rename.php /path/to/throw-away-wordpress` (and `test-instant.php`) runs the tests against a real WordPress and a fake GitHub.
 
 ## License
 

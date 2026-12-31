@@ -163,27 +163,15 @@ class Git_Pilot_Deployer {
 			return $check;
 		}
 
-		$target     = self::target_dir( $pkg );
+		$target = self::target_dir( $pkg );
+		self::recover( $pkg );
 		$had_before = is_dir( $target );
 		$old_ver    = self::installed_version( $pkg );
 		$old_files  = self::plugin_files( $pkg );
-		$backup     = '';
-		if ( $had_before ) {
-			$backup = self::backup_path( $pkg, $pkg['deployed_sha'] );
-			wp_mkdir_p( dirname( $backup ) );
-			if ( ! self::move( $target, $backup ) ) {
-				$fs->delete( $work, true );
-				return new WP_Error( 'git_pilot_backup', 'Could not move the current version to the backup folder. Nothing was changed.' );
-			}
-		}
-
-		if ( ! self::move( $source, $target ) ) {
-			if ( $backup ) {
-				$fs->delete( $target, true );
-				self::move( $backup, $target );
-			}
+		$swapped    = self::swap( $source, $target, self::backup_path( $pkg, $pkg['deployed_sha'] ) );
+		if ( is_wp_error( $swapped ) ) {
 			$fs->delete( $work, true );
-			return new WP_Error( 'git_pilot_swap', 'Could not move the new version into place. The previous version was restored.' );
+			return $swapped;
 		}
 		$renamed = self::follow_main_file( $pkg, $old_files );
 		$fs->delete( $work, true );
@@ -504,6 +492,73 @@ class Git_Pilot_Deployer {
 		return new WP_Error( 'git_pilot_invalid', 'No PHP file with a "Plugin Name" header at the top level: this does not look like a plugin. Check the repository folder setting.' );
 	}
 
+	/** Hidden folders next to the target; WordPress skips names that start with a dot. */
+	private static function beside( $target, $which ) {
+		return dirname( $target ) . '/.git-pilot-' . $which . '-' . basename( $target );
+	}
+
+	/**
+	 * Put $source in place of $target and keep the old folder as $backup.
+	 * Slow copying happens before and after, so the plugin or theme is missing only for the instant between two renames.
+	 *
+	 * @return true|WP_Error On error the old version is still, or again, in place.
+	 */
+	private static function swap( $source, $target, $backup ) {
+		global $wp_filesystem;
+		$new = self::beside( $target, 'new' );
+		$old = self::beside( $target, 'old' );
+		if ( is_dir( $old ) && ! is_dir( $target ) ) {
+			return new WP_Error( 'git_pilot_swap', sprintf( 'An earlier update was interrupted and the old version could not be put back. On the server, rename "%s" to "%s".', basename( $old ), basename( $target ) ) );
+		}
+		foreach ( array( $new, $old ) as $left ) { // Left by a crash; the target is complete.
+			if ( file_exists( $left ) ) {
+				$wp_filesystem->delete( $left, true );
+			}
+		}
+		if ( ! self::move( $source, $new ) ) {
+			return new WP_Error( 'git_pilot_swap', 'Could not copy the new version next to the current one. Nothing was changed.' );
+		}
+		$had = is_dir( $target );
+		if ( $had && ! @rename( $target, $old ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$wp_filesystem->delete( $new, true );
+			return new WP_Error( 'git_pilot_backup', 'Could not move the current version aside. Nothing was changed.' );
+		}
+		if ( ! @rename( $new, $target ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( $had ) {
+				rename( $old, $target );
+			}
+			$wp_filesystem->delete( $new, true );
+			return new WP_Error( 'git_pilot_swap', 'Could not move the new version into place. The previous version was restored.' );
+		}
+		if ( $had ) {
+			wp_mkdir_p( dirname( $backup ) );
+			self::move( $old, $backup );
+		}
+		return true;
+	}
+
+	/** If the server died between the two renames of swap(), put the old version back. */
+	public static function recover( array $pkg ) {
+		$target = self::target_dir( $pkg );
+		$old    = self::beside( $target, 'old' );
+		if ( '' !== $pkg['slug'] && ! file_exists( $target ) && is_dir( $old ) && rename( $old, $target ) ) {
+			Git_Pilot_Log::add(
+				array(
+					'package' => $pkg['id'],
+					'label'   => self::label( $pkg ),
+					'message' => 'Interrupted update',
+					'trigger' => 'recover',
+					'detail'  => 'An update was interrupted by the server. The previous version was put back.',
+				)
+			);
+		}
+	}
+
+	/** True while a deploy of this package may be running. */
+	public static function busy( $id ) {
+		return (bool) get_site_transient( 'git_pilot_lock_' . $id );
+	}
+
 	private static function move( $from, $to ) {
 		if ( @rename( $from, $to ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			return true;
@@ -586,18 +641,10 @@ class Git_Pilot_Deployer {
 		if ( ! is_dir( $src ) ) {
 			return new WP_Error( 'git_pilot_missing', 'Backup folder not found.' );
 		}
-		$current = '';
-		if ( is_dir( $target ) ) {
-			$current = self::backup_path( $pkg, $pkg['deployed_sha'] );
-			if ( ! self::move( $target, $current ) ) {
-				return new WP_Error( 'git_pilot_backup', 'Could not move the current version aside.' );
-			}
-		}
-		if ( ! self::move( $src, $target ) ) {
-			if ( $current ) {
-				self::move( $current, $target );
-			}
-			return new WP_Error( 'git_pilot_swap', 'Could not restore the backup; current version left in place.' );
+		self::recover( $pkg );
+		$swapped = self::swap( $src, $target, self::backup_path( $pkg, $pkg['deployed_sha'] ) );
+		if ( is_wp_error( $swapped ) ) {
+			return $swapped;
 		}
 		$renamed = self::follow_main_file( $pkg, $files );
 		$sha     = substr( $name, 16 );
