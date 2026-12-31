@@ -75,7 +75,10 @@ class Git_Pilot_Bulk {
 		}
 		$old = self::linked( $clean );
 		if ( $old ) {
-			return array( 'exists', sprintf( 'Already in the list: %s "%s".', $old['type'], $old['slug'] ) );
+			Git_Pilot_Poller::refresh( $old, 0 );
+			Git_Pilot_Deployer::follow_folders(); // The link may have been pasted because the repository has a new name.
+			$now = Git_Pilot_Store::get( $old['id'] );
+			return array( 'exists', sprintf( 'Already in the list: %s "%s".', $now['type'], $now['slug'] ) . ( $now['slug'] !== $clean['slug'] && 'plugin' === $now['type'] ? ' To give it the name of the repository, use Edit → Rename folder.' : '' ) );
 		}
 		$pkg   = array_merge( Git_Pilot_Store::package_defaults(), $clean );
 		$label = Git_Pilot_Provider::labels()[ $pkg['provider'] ];

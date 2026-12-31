@@ -284,6 +284,59 @@ class Git_Pilot_Deployer {
 		}
 	}
 
+	/** Rename the folders of plugins whose repository was renamed. Each is tried once; a refusal goes to the log. */
+	public static function follow_folders() {
+		if ( ! get_site_option( 'git_pilot_folders_caught_up' ) ) {
+			update_site_option( 'git_pilot_folders_caught_up', 1 );
+			self::catch_up();
+		}
+		foreach ( Git_Pilot_Store::all() as $id => $pkg ) {
+			if ( '' === $pkg['folder_todo'] || self::busy( $id ) ) {
+				continue;
+			}
+			Git_Pilot_Store::patch( $id, array( 'folder_todo' => '' ) );
+			if ( ! self::installed( $pkg ) ) {
+				continue;
+			}
+			$res = self::rename_folder( $id, $pkg['folder_todo'] );
+			if ( is_wp_error( $res ) ) {
+				Git_Pilot_Log::add(
+					array(
+						'package' => $id,
+						'label'   => self::label( $pkg ),
+						'message' => 'Folder not renamed',
+						'trigger' => 'rename',
+						'status'  => 'error',
+						'detail'  => sprintf( 'The folder stays "%s"; updates keep working. %s', $pkg['slug'], $res->get_error_message() ),
+					)
+				);
+			}
+		}
+	}
+
+	/** Older versions followed or accepted a new repository link but left the folder. The log still has the old name. */
+	private static function catch_up() {
+		$done = array();
+		foreach ( Git_Pilot_Log::all() as $e ) {
+			$pkg = Git_Pilot_Store::get( $e['package'] );
+			if ( ! $pkg || isset( $done[ $pkg['id'] ] ) ) {
+				continue;
+			}
+			// "Repository link changed from old to new, as ..." or a deploy labelled "folder (old)".
+			if ( ! preg_match( '/^Repository link changed from (\S+) to /', $e['detail'], $m ) && ! preg_match( '/\((\S+)\)$/', $e['label'], $m ) ) {
+				continue;
+			}
+			if ( 0 === strcasecmp( $m[1], $pkg['repo'] ) ) {
+				continue;
+			}
+			$done[ $pkg['id'] ] = true;
+			$folder             = Git_Pilot_Store::folder_after_move( array_merge( $pkg, array( 'repo' => $m[1] ) ), $pkg['repo'], true );
+			if ( '' !== $folder ) {
+				Git_Pilot_Store::patch( $pkg['id'], array( 'folder_todo' => $folder ) );
+			}
+		}
+	}
+
 	/**
 	 * Move an installed plugin to another folder name, with its backups and its active state.
 	 *

@@ -64,6 +64,7 @@ class Git_Pilot_Poller {
 			}
 			self::check( $pkg, 'poll' );
 		}
+		Git_Pilot_Deployer::follow_folders();
 		Git_Pilot_Webhook::connect_all();
 		Git_Pilot_Self_Update::auto_now(); // Last, because it can replace the running plugin.
 	}
@@ -74,7 +75,7 @@ class Git_Pilot_Poller {
 	}
 
 	/** Start the scheduled check now, in the background. */
-	private static function start_now() {
+	public static function start_now() {
 		if ( ! wp_next_scheduled( self::NOW ) ) {
 			wp_schedule_single_event( time(), self::NOW );
 			spawn_cron();

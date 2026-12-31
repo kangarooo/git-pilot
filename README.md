@@ -24,7 +24,7 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 | **Many at once** | Paste several links, or tick repositories from your GitHub, Bitbucket or GitLab account (with search), choose a branch for each or main for all, and install them in one go. Installed ones are marked and skipped. Remove links or delete plugins and themes in bulk |
 | **Tags / releases** | Track the newest tag instead of a branch |
 | **Theme or plugin? Detected** | Reads the repository: `style.css` with “Theme Name” = theme, PHP file with “Plugin Name” = plugin. If the root is neither, it looks one folder down and fills in “Folder in repository”. Repos that are neither are refused before anything on the site changes |
-| **Renames** | A repository renamed or moved at the git host is followed and its new link saved. If a new version renames the plugin's main PHP file, the plugin stays active. *Rename folder* on the Edit screen moves an installed plugin with its backups |
+| **Renames** | A repository renamed or moved at the git host is followed: the new link is saved and a plugin folder named after the repository is renamed too, staying active. If a new version renames the plugin's main PHP file, the plugin stays active. *Rename folder* on the Edit screen moves an installed plugin with its backups |
 | **Monorepos** | Deploy a sub-folder of a repository |
 | **After deploy** | Clears OPcache, object cache and common page caches (WP Rocket, W3TC, Super Cache, LiteSpeed, SiteGround, Fastest Cache, Autoptimize, Breeze, Cache Enabler) |
 | **Log & email** | Deploy log with commit, trigger, user, duration; email on failure / waiting update / every deploy |

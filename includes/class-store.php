@@ -45,6 +45,7 @@ class Git_Pilot_Store {
 			'latest_msg'    => '',
 			'latest_date'   => '',
 			'checked_at'    => 0,
+			'folder_todo'   => '',         // New folder name to move the plugin to, after its repository was renamed.
 			'hook_state'    => '',         // '' = webhook not tried yet, 'on' = set up at the git host, else why not.
 		);
 	}
@@ -111,15 +112,44 @@ class Git_Pilot_Store {
 		return self::save( array_merge( $pkg, $fields ) );
 	}
 
+	/** Folder name a repository gets when none is chosen. */
+	public static function default_folder( $repo ) {
+		return str_replace( '_', '-', sanitize_key( basename( $repo ) ) );
+	}
+
+	/**
+	 * Folder name a plugin should move to when its repository is now called $new, '' to leave it.
+	 * Only a folder named after the old repository follows; a name chosen by hand stays. Themes stay, as their settings hang on the name.
+	 *
+	 * @param bool $verify Ask the git host whether $new really is the old repository under a new name.
+	 */
+	public static function folder_after_move( array $pkg, $new, $verify = false ) {
+		$folder = self::default_folder( $new );
+		if ( 'plugin' !== $pkg['type'] || '' !== $pkg['subdir'] || $pkg['slug'] !== self::default_folder( $pkg['repo'] ) || $folder === $pkg['slug'] ) {
+			return '';
+		}
+		if ( $verify ) {
+			$provider = Git_Pilot_Provider::for_package( $pkg, true );
+			if ( is_wp_error( $provider->default_branch() ) || 0 !== strcasecmp( $provider->moved_to(), $new ) ) {
+				return '';
+			}
+		}
+		return $folder;
+	}
+
 	/** Save the new link of a repository that was renamed at the git host. Returns the package as it is now. */
 	public static function follow_rename( array $pkg, Git_Pilot_Provider $provider ) {
 		$new = $provider->moved_to();
 		if ( '' === $new ) {
 			return $pkg;
 		}
-		$fresh = self::patch( $pkg['id'], array( 'repo' => $new ) );
+		$folder = self::folder_after_move( $pkg, $new );
+		$fresh  = self::patch( $pkg['id'], array( 'repo' => $new, 'folder_todo' => $folder ) );
 		if ( ! $fresh ) {
 			return $pkg;
+		}
+		if ( '' !== $folder ) {
+			Git_Pilot_Poller::start_now(); // The folder is renamed there, not while something may still use it.
 		}
 		Git_Pilot_Log::add(
 			array(
@@ -127,7 +157,7 @@ class Git_Pilot_Store {
 				'label'   => $pkg['slug'] . ' (' . $new . ')',
 				'message' => 'Repository renamed',
 				'trigger' => 'rename',
-				'detail'  => sprintf( 'Repository link changed from %s to %s, as the git host reported. The folder on this site stays "%s".', $pkg['repo'], $new, $pkg['slug'] ),
+				'detail'  => sprintf( 'Repository link changed from %s to %s, as the git host reported. ', $pkg['repo'], $new ) . ( '' !== $folder ? sprintf( 'The folder is renamed from "%s" to "%s" next.', $pkg['slug'], $folder ) : sprintf( 'The folder on this site stays "%s".', $pkg['slug'] ) ),
 			)
 		);
 		return $fresh;

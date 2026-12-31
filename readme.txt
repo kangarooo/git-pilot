@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.15.0
+Stable tag: 1.16.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,10 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.16.0 =
+* A renamed repository also renames the plugin's folder, at the next check or pull: files, backups, active state and link all follow. Folders with a name you chose yourself, and themes, stay as they are.
+* Plugins whose repository was renamed earlier catch up once.
 
 = 1.15.0 =
 * Instant updates: webhooks are set up by themselves for every package a saved token allows, also for packages added before the token. The list shows which packages are instant and why others are not; "Make updates instant" tries again.

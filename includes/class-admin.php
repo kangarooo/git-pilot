@@ -248,6 +248,9 @@ class Git_Pilot_Admin {
 				self::back( 'Another package already deploys to that folder.', 'error', array( 'view' => 'edit', 'id' => $id ) );
 			}
 		}
+		if ( $existing && 0 !== strcasecmp( $existing['repo'], $pkg['repo'] ) && $existing['provider'] === $pkg['provider'] && $existing['host'] === $pkg['host'] ) {
+			$pkg['folder_todo'] = Git_Pilot_Store::folder_after_move( $existing, $pkg['repo'], true );
+		}
 		// Check access straight away so a wrong repo or missing token shows up now, not at deploy time.
 		$probe = Git_Pilot_Provider::for_package( $pkg, true )->resolve( Git_Pilot_Store::branch_for( $pkg ) );
 		if ( is_wp_error( $probe ) && ! $existing && 'main' === $pkg['branch'] ) {
@@ -260,6 +263,10 @@ class Git_Pilot_Admin {
 			}
 		}
 		$pkg   = Git_Pilot_Store::save( $pkg );
+		if ( '' !== $pkg['folder_todo'] ) {
+			Git_Pilot_Deployer::follow_folders();
+			$pkg = Git_Pilot_Store::get( $pkg['id'] );
+		}
 		if ( ! empty( $input['hook'] ) && ! is_wp_error( $probe ) && Git_Pilot_Provider::can_webhook( $pkg ) && '' !== Git_Pilot_Store::token_for( $pkg ) ) {
 			$hook       = Git_Pilot_Webhook::connect( $pkg );
 			$type_note .= is_wp_error( $hook ) ? ' Webhook not set up: ' . $hook->get_error_message() : '';
@@ -342,6 +349,11 @@ class Git_Pilot_Admin {
 		if ( is_wp_error( $res ) ) {
 			self::back( $res->get_error_message(), 'error' );
 		}
+		Git_Pilot_Deployer::follow_folders();
+		$now = Git_Pilot_Store::get( $id );
+		if ( $now['slug'] !== $pkg['slug'] ) {
+			$res['message'] .= sprintf( '. The repository was renamed, so the folder is now "%s"', $now['slug'] );
+		}
 		self::back( $pkg['slug'] . ': ' . $res['message'] . '.', 'available' === $res['state'] ? 'warning' : 'success' );
 	}
 
@@ -409,6 +421,13 @@ class Git_Pilot_Admin {
 				$failed[] = $pkg['slug'] . ' (' . $res->get_error_message() . ')';
 			} elseif ( 'latest' !== $res['state'] ) {
 				$found[] = $pkg['slug'] . ' ' . $res['message'];
+			}
+		}
+		$before = wp_list_pluck( Git_Pilot_Store::all(), 'slug' );
+		Git_Pilot_Deployer::follow_folders();
+		foreach ( Git_Pilot_Store::all() as $id => $pkg ) {
+			if ( $pkg['slug'] !== $before[ $id ] ) {
+				$found[] = 'folder ' . $before[ $id ] . ' renamed to ' . $pkg['slug'];
 			}
 		}
 		$msg = ( $found ? implode( '; ', $found ) . '.' : '' ) . ( $failed ? ' Problems: ' . implode( '; ', $failed ) . '.' : '' );
@@ -1068,7 +1087,7 @@ class Git_Pilot_Admin {
 					<input type="hidden" name="action" value="git_pilot_rename"><input type="hidden" name="id" value="<?php echo esc_attr( $p['id'] ); ?>">
 					<?php wp_nonce_field( 'git_pilot_rename' ); ?>
 					<p><code>plugins/</code><input name="folder" type="text" class="regular-text code" required aria-label="New folder name" value="<?php echo esc_attr( sanitize_title( str_replace( array( '.', '_' ), '-', basename( '' !== $p['subdir'] ? $p['subdir'] : $p['repo'] ) ) ) ); ?>"> <button class="button">Rename folder</button></p>
-					<p class="description">Moves the plugin and its backups and keeps it active. Not needed after renaming a repository: updates work with the old folder name too. A few plugins store their own folder path, so check the site afterwards.</p>
+					<p class="description">Moves the plugin and its backups and keeps it active. After a repository is renamed this happens by itself when the folder had the repository's name. A few plugins store their own folder path, so check the site afterwards.</p>
 				</form>
 			</div>
 			<?php

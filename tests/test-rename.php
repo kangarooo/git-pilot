@@ -138,6 +138,89 @@ check( 'installed keeps its folder', 'alpha', Git_Pilot_Admin::keep_slug( $old, 
 $wp_filesystem->delete( WP_PLUGIN_DIR . '/alpha', true );
 check( 'not installed can change', 'beta', Git_Pilot_Admin::keep_slug( $old, 'beta' ) );
 
+/* ---------- folder follows the repository ---------- */
+
+function on_disk() {
+	return array( is_dir( WP_PLUGIN_DIR . '/alpha' ), is_dir( WP_PLUGIN_DIR . '/beta' ) );
+}
+
+echo "Folder named after the repository follows its new name at the next scheduled check\n";
+$id = fresh();
+activate_plugin( 'alpha/alpha.php' );
+github( array( 'name' => 'owner/beta', 'old' => array( 'owner/alpha' ) ) );
+Git_Pilot_Poller::run();
+check( 'link and folder', array( 'owner/beta', 'beta' ), array( Git_Pilot_Store::get( $id )['repo'], Git_Pilot_Store::get( $id )['slug'] ) );
+check( 'moved', array( false, true ), on_disk() );
+check( 'still active', array( 'beta/alpha.php' ), active_here() );
+
+echo "A pull of a renamed repository renames the folder when it is done\n";
+$id = fresh();
+activate_plugin( 'alpha/alpha.php' );
+push( sha( 'b' ), array( 'beta.php' => plugin_code( 'Beta', '2.0' ) ), array( 'name' => 'owner/beta', 'old' => array( 'owner/alpha' ) ) );
+wp_clear_scheduled_hook( Git_Pilot_Poller::NOW );
+Git_Pilot_Deployer::deploy( $id );
+check( 'started in the background', true, (bool) wp_next_scheduled( Git_Pilot_Poller::NOW ) );
+do_action( Git_Pilot_Poller::NOW );
+wp_clear_scheduled_hook( Git_Pilot_Poller::NOW );
+check( 'new version in the new folder', array( false, true, '2.0' ), array_merge( on_disk(), array( Git_Pilot_Deployer::installed_version( Git_Pilot_Store::get( $id ) ) ) ) );
+check( 'active with new folder and new file', array( 'beta/beta.php' ), active_here() );
+
+echo "Folder with a name of its own stays\n";
+$id = fresh();
+Git_Pilot_Deployer::rename_folder( $id, 'other' );
+github( array( 'name' => 'owner/beta', 'old' => array( 'owner/alpha' ) ) );
+Git_Pilot_Poller::run();
+check( 'link new, folder kept', array( 'owner/beta', 'other' ), array( Git_Pilot_Store::get( $id )['repo'], Git_Pilot_Store::get( $id )['slug'] ) );
+
+echo "Only the owner changed: folder stays\n";
+$id = fresh();
+github( array( 'name' => 'new-owner/alpha', 'old' => array( 'owner/alpha' ) ) );
+Git_Pilot_Poller::run();
+check( 'link new, folder kept', array( 'new-owner/alpha', 'alpha' ), array( Git_Pilot_Store::get( $id )['repo'], Git_Pilot_Store::get( $id )['slug'] ) );
+
+echo "New folder name is taken: nothing breaks, reason in the log, not retried\n";
+$id = fresh();
+wp_mkdir_p( WP_PLUGIN_DIR . '/beta' );
+github( array( 'name' => 'owner/beta', 'old' => array( 'owner/alpha' ) ) );
+Git_Pilot_Poller::run();
+check( 'old folder kept', 'alpha', Git_Pilot_Store::get( $id )['slug'] );
+check( 'reason logged', 1, substr_count( details(), 'already exists' ) );
+Git_Pilot_Poller::run();
+check( 'once', 1, substr_count( details(), 'already exists' ) );
+
+echo "Repository renamed while an older Git Pilot (1.14, 1.15) was installed\n";
+$id = fresh();
+github( array( 'name' => 'owner/beta', 'old' => array( 'owner/alpha' ) ) );
+Git_Pilot_Store::patch( $id, array( 'repo' => 'owner/beta' ) );
+Git_Pilot_Log::add( array( 'package' => $id, 'message' => 'Repository renamed', 'trigger' => 'rename', 'detail' => 'Repository link changed from owner/alpha to owner/beta, as the git host reported. The folder on this site stays "alpha".' ) );
+delete_site_option( 'git_pilot_folders_caught_up' );
+Git_Pilot_Deployer::follow_folders();
+check( 'folder catches up', array( 'beta', false, true ), array_merge( array( Git_Pilot_Store::get( $id )['slug'] ), on_disk() ) );
+Git_Pilot_Deployer::rename_folder( $id, 'alpha' );
+Git_Pilot_Deployer::follow_folders();
+check( 'a later choice by hand is kept', 'alpha', Git_Pilot_Store::get( $id )['slug'] );
+
+echo "New link was typed in by hand in an older Git Pilot: the deploy log still knows the old name\n";
+$id = fresh();
+github( array( 'name' => 'owner/beta', 'old' => array( 'owner/alpha' ) ) );
+Git_Pilot_Store::patch( $id, array( 'repo' => 'owner/beta' ) );
+delete_site_option( 'git_pilot_folders_caught_up' );
+Git_Pilot_Deployer::follow_folders();
+check( 'folder catches up', 'beta', Git_Pilot_Store::get( $id )['slug'] );
+$id = fresh();
+Git_Pilot_Store::patch( $id, array( 'repo' => 'owner/unrelated' ) );
+delete_site_option( 'git_pilot_folders_caught_up' );
+Git_Pilot_Deployer::follow_folders();
+check( 'not when it is another repository', 'alpha', Git_Pilot_Store::get( $id )['slug'] );
+check( 'dots in repository names', 'astravitapro-voice', Git_Pilot_Store::folder_after_move( array_merge( Git_Pilot_Store::package_defaults(), array( 'slug' => 'astravitapro-vote', 'repo' => 'kangarooo/astravita.pro-vote' ) ), 'kangarooo/astravita.pro-voice' ) );
+
+echo "New link typed in by hand\n";
+$id  = fresh();
+$old = Git_Pilot_Store::get( $id );
+github( array( 'name' => 'owner/beta', 'old' => array( 'owner/alpha' ) ) );
+check( 'same repository under its new name', 'beta', Git_Pilot_Store::folder_after_move( $old, 'owner/beta', true ) );
+check( 'a different repository', '', Git_Pilot_Store::folder_after_move( $old, 'owner/else', true ) );
+
 /* ---------- network ---------- */
 
 if ( is_multisite() ) {
