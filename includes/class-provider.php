@@ -25,6 +25,8 @@ class Git_Pilot_Provider {
 	private $repo;
 	/** @var string */
 	private $token;
+	/** @var bool The host answered with a redirect: the repository was renamed or moved. */
+	private $redirected = false;
 
 	public function __construct( $provider, $host, $repo, $token = '' ) {
 		$this->provider = isset( self::DEFAULT_HOSTS[ $provider ] ) ? $provider : 'github';
@@ -399,6 +401,20 @@ class Git_Pilot_Provider {
 		return $name ? $name : new WP_Error( 'git_pilot_api', 'The repository is empty.' );
 	}
 
+	/**
+	 * New owner/name when an earlier call of this object was redirected because the repository was renamed, else ''.
+	 * Costs one extra request, and only after a redirect.
+	 */
+	public function moved_to() {
+		if ( ! $this->redirected ) {
+			return '';
+		}
+		$data = $this->get( '' );
+		$key  = 'gitlab' === $this->provider ? 'path_with_namespace' : 'full_name';
+		$name = is_array( $data ) && isset( $data[ $key ] ) ? (string) $data[ $key ] : '';
+		return $name !== $this->repo && preg_match( '#^[A-Za-z0-9._\-]+(/[A-Za-z0-9._\-]+)+$#', $name ) ? $name : '';
+	}
+
 	/** GET a JSON API path. Returns decoded array or WP_Error. */
 	private function get( $path, array $query = array() ) {
 		$url = $this->api_base() . $path;
@@ -414,6 +430,10 @@ class Git_Pilot_Provider {
 		);
 		if ( is_wp_error( $res ) ) {
 			return $res;
+		}
+		$http = isset( $res['http_response'] ) && $res['http_response'] instanceof WP_HTTP_Requests_Response ? $res['http_response']->get_response_object() : null;
+		if ( $http && $http->redirects > 0 ) {
+			$this->redirected = true;
 		}
 		$code = wp_remote_retrieve_response_code( $res );
 		$body = json_decode( wp_remote_retrieve_body( $res ), true );

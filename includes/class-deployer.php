@@ -121,6 +121,7 @@ class Git_Pilot_Deployer {
 		if ( is_wp_error( $commit ) ) {
 			return $commit;
 		}
+		$pkg = Git_Pilot_Store::follow_rename( $pkg, $provider );
 
 		$fs = self::filesystem();
 		if ( is_wp_error( $fs ) ) {
@@ -165,6 +166,7 @@ class Git_Pilot_Deployer {
 		$target     = self::target_dir( $pkg );
 		$had_before = is_dir( $target );
 		$old_ver    = self::installed_version( $pkg );
+		$old_files  = self::plugin_files( $pkg );
 		$backup     = '';
 		if ( $had_before ) {
 			$backup = self::backup_path( $pkg, $pkg['deployed_sha'] );
@@ -183,6 +185,7 @@ class Git_Pilot_Deployer {
 			$fs->delete( $work, true );
 			return new WP_Error( 'git_pilot_swap', 'Could not move the new version into place. The previous version was restored.' );
 		}
+		$renamed = self::follow_main_file( $pkg, $old_files );
 		$fs->delete( $work, true );
 		self::prune_backups( $pkg );
 		self::after_deploy( $pkg, $had_before );
@@ -201,8 +204,174 @@ class Git_Pilot_Deployer {
 			'message' => $commit['message'],
 			'author'  => $commit['author'],
 			'version' => $new_ver,
-			'detail'  => $detail,
+			'detail'  => $detail . $renamed,
 		);
+	}
+
+	/** Names of the PHP files in the package's folder that WordPress sees as plugins. Empty for themes. */
+	private static function plugin_files( array $pkg ) {
+		$out = array();
+		if ( 'plugin' === $pkg['type'] ) {
+			foreach ( (array) glob( self::target_dir( $pkg ) . '/*.php' ) as $file ) {
+				if ( '' !== get_file_data( $file, array( 'name' => 'Plugin Name' ) )['name'] ) {
+					$out[] = basename( $file );
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * WordPress remembers active plugins as "folder/file.php" and switches them off when that file is gone.
+	 * When a new version renamed its main file, carry the active state over to the new one.
+	 *
+	 * @param array $old Result of plugin_files() before the files were swapped.
+	 * @return string Note for the log, '' when nothing was renamed.
+	 */
+	private static function follow_main_file( array $pkg, array $old ) {
+		$new  = self::plugin_files( $pkg );
+		$gone = array_values( array_diff( $old, $new ) );
+		if ( ! $gone || ! $new ) {
+			return '';
+		}
+		$added = array_values( array_diff( $new, $old ) );
+		if ( 1 === count( $new ) ) {
+			$to = $new[0];
+		} elseif ( 1 === count( $gone ) && 1 === count( $added ) ) {
+			$to = $added[0];
+		} else {
+			return ' Main file ' . implode( ', ', $gone ) . ' is gone and several files could replace it (' . implode( ', ', $new ) . '). If the plugin was active, activate the right one on the Plugins screen.';
+		}
+		$map = array();
+		foreach ( $gone as $file ) {
+			$map[ $pkg['slug'] . '/' . $file ] = $pkg['slug'] . '/' . $to;
+		}
+		self::rename_active( $map );
+		return ' Main file renamed from ' . implode( ', ', $gone ) . ' to ' . $to . '; the plugin keeps its active or inactive state.';
+	}
+
+	/** Replace plugin paths ("folder/file.php") wherever WordPress stores them, on every site of a network. */
+	private static function rename_active( array $map ) {
+		$values = static function ( $list ) use ( $map ) { // [ path, path ].
+			foreach ( $list as $k => $file ) {
+				if ( is_string( $file ) && isset( $map[ $file ] ) ) {
+					$list[ $k ] = $map[ $file ];
+				}
+			}
+			return array_unique( $list, SORT_REGULAR );
+		};
+		$keys   = static function ( $list ) use ( $map ) { // [ path => anything ].
+			$out = array();
+			foreach ( $list as $file => $v ) {
+				$out[ isset( $map[ $file ] ) ? $map[ $file ] : $file ] = $v;
+			}
+			return $out;
+		};
+		$site   = static function () use ( $values, $keys ) {
+			$active = get_option( 'active_plugins' );
+			if ( is_array( $active ) && $values( $active ) !== $active ) {
+				update_option( 'active_plugins', array_values( $values( $active ) ) );
+			}
+			$uninstall = get_option( 'uninstall_plugins' );
+			if ( is_array( $uninstall ) && $keys( $uninstall ) !== $uninstall ) {
+				update_option( 'uninstall_plugins', $keys( $uninstall ) );
+			}
+		};
+		if ( is_multisite() ) {
+			$network = get_site_option( 'active_sitewide_plugins' );
+			if ( is_array( $network ) && $keys( $network ) !== $network ) {
+				update_site_option( 'active_sitewide_plugins', $keys( $network ) );
+			}
+			foreach ( get_sites( array( 'fields' => 'ids', 'number' => 0 ) ) as $blog ) {
+				switch_to_blog( $blog );
+				$site();
+				restore_current_blog();
+			}
+		} else {
+			$site();
+		}
+		$auto = get_site_option( 'auto_update_plugins' );
+		if ( is_array( $auto ) && $values( $auto ) !== $auto ) {
+			update_site_option( 'auto_update_plugins', array_values( $values( $auto ) ) );
+		}
+	}
+
+	/**
+	 * Move an installed plugin to another folder name, with its backups and its active state.
+	 *
+	 * @return true|WP_Error
+	 */
+	public static function rename_folder( $id, $new ) {
+		$pkg = Git_Pilot_Store::get( $id );
+		$new = (string) $new;
+		if ( ! $pkg ) {
+			return new WP_Error( 'git_pilot_missing', 'Unknown package.' );
+		}
+		if ( 'plugin' !== $pkg['type'] ) {
+			return new WP_Error( 'git_pilot_rename', 'Only plugin folders can be renamed. WordPress stores a theme\'s settings under its folder name, so they would be lost.' );
+		}
+		if ( ! preg_match( '/^[a-z0-9][a-z0-9\-]*$/', $new ) ) {
+			return new WP_Error( 'git_pilot_rename', 'Use only small letters, numbers and dashes in the folder name.' );
+		}
+		if ( $new === $pkg['slug'] ) {
+			return new WP_Error( 'git_pilot_rename', 'The folder already has this name.' );
+		}
+		$from = self::target_dir( $pkg );
+		$to   = self::target_dir( array_merge( $pkg, array( 'slug' => $new ) ) );
+		if ( is_link( $from ) || ! self::installed( $pkg ) ) {
+			return new WP_Error( 'git_pilot_rename', is_link( $from ) ? 'The folder is a symbolic link; rename it on the server.' : 'The plugin is not installed.' );
+		}
+		if ( file_exists( $to ) ) {
+			return new WP_Error( 'git_pilot_rename', sprintf( 'A folder named "%s" already exists in the plugins folder.', $new ) );
+		}
+		foreach ( Git_Pilot_Store::all() as $other ) {
+			if ( 'plugin' === $other['type'] && $other['slug'] === $new ) {
+				return new WP_Error( 'git_pilot_rename', sprintf( 'Another package (%s) already uses the folder name "%s".', $other['repo'], $new ) );
+			}
+		}
+		$fs = self::filesystem();
+		if ( is_wp_error( $fs ) ) {
+			return $fs;
+		}
+		foreach ( get_plugins() as $file => $data ) {
+			$needs = isset( $data['RequiresPlugins'] ) ? array_map( 'trim', explode( ',', $data['RequiresPlugins'] ) ) : array();
+			if ( in_array( $pkg['slug'], $needs, true ) && dirname( $file ) !== $pkg['slug'] ) {
+				return new WP_Error( 'git_pilot_rename', sprintf( 'The plugin "%s" requires the folder name "%s". Change its "Requires Plugins" line first.', $data['Name'], $pkg['slug'] ) );
+			}
+		}
+		$lock = 'git_pilot_lock_' . $id;
+		if ( get_site_transient( $lock ) ) {
+			return new WP_Error( 'git_pilot_locked', 'A deployment of this package is running. Try again in a minute.' );
+		}
+		set_site_transient( $lock, 1, 10 * MINUTE_IN_SECONDS );
+		$map = array();
+		foreach ( self::plugin_files( $pkg ) as $file ) {
+			$map[ $pkg['slug'] . '/' . $file ] = $new . '/' . $file;
+		}
+		if ( ! self::move( $from, $to ) ) {
+			delete_site_transient( $lock );
+			return new WP_Error( 'git_pilot_rename', 'The server did not allow renaming the folder. Nothing was changed.' );
+		}
+		self::rename_active( $map );
+		Git_Pilot_Store::patch( $id, array( 'slug' => $new ) );
+		$backups = self::backup_root() . '/plugin-';
+		if ( is_dir( $backups . $pkg['slug'] ) && ! file_exists( $backups . $new ) ) {
+			self::move( $backups . $pkg['slug'], $backups . $new );
+		}
+		delete_site_transient( $lock );
+		$pkg['slug'] = $new;
+		self::after_deploy( $pkg, true );
+		Git_Pilot_Log::add(
+			array(
+				'package' => $id,
+				'label'   => self::label( $pkg ),
+				'sha'     => $pkg['deployed_sha'],
+				'message' => 'Folder renamed',
+				'trigger' => 'rename',
+				'detail'  => sprintf( 'Plugin folder renamed from "%s" to "%s".', basename( $from ), $new ),
+			)
+		);
+		return true;
 	}
 
 	public static function filesystem() {
@@ -411,6 +580,7 @@ class Git_Pilot_Deployer {
 		if ( is_wp_error( $fs ) ) {
 			return $fs;
 		}
+		$files  = self::plugin_files( $pkg );
 		$src    = self::backup_root() . '/' . $pkg['type'] . '-' . $pkg['slug'] . '/' . $name;
 		$target = self::target_dir( $pkg );
 		if ( ! is_dir( $src ) ) {
@@ -429,7 +599,8 @@ class Git_Pilot_Deployer {
 			}
 			return new WP_Error( 'git_pilot_swap', 'Could not restore the backup; current version left in place.' );
 		}
-		$sha = substr( $name, 16 );
+		$renamed = self::follow_main_file( $pkg, $files );
+		$sha     = substr( $name, 16 );
 		$sha = 'unknown' === $sha ? '' : $sha;
 		Git_Pilot_Store::patch(
 			$id,
@@ -451,6 +622,7 @@ class Git_Pilot_Deployer {
 				'ref'     => 'backup',
 				'message' => 'Restored local backup ' . $name,
 				'trigger' => 'rollback',
+				'detail'  => trim( $renamed ),
 			)
 		);
 		return true;

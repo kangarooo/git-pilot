@@ -1,6 +1,6 @@
 <?php
 /**
- * WP-CLI: wp git-pilot <list|add|deploy|commits|pin|unpin|check|backups|restore|export|import>
+ * WP-CLI: wp git-pilot <list|add|deploy|commits|pin|unpin|check|backups|restore|rename-folder|export|import>
  *
  * @package Git_Pilot
  */
@@ -227,6 +227,26 @@ class Git_Pilot_CLI {
 			WP_CLI::error( $res->get_error_message() );
 		}
 		WP_CLI::success( 'Restored.' );
+	}
+
+	/**
+	 * Rename the folder of an installed plugin; its backups and active state follow.
+	 *
+	 * <package>
+	 * : Package id or folder name.
+	 *
+	 * <folder>
+	 * : New folder name.
+	 *
+	 * @subcommand rename-folder
+	 */
+	public function rename_folder( $args ) {
+		$p   = $this->find( $args[0] );
+		$res = Git_Pilot_Deployer::rename_folder( $p['id'], $args[1] );
+		if ( is_wp_error( $res ) ) {
+			WP_CLI::error( $res->get_error_message() );
+		}
+		WP_CLI::success( sprintf( 'Renamed %s to %s.', $p['slug'], $args[1] ) );
 	}
 
 	/**

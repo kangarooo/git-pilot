@@ -23,11 +23,12 @@ Free and GPL. Private repositories, all git hosts and all features are included 
 | **Many at once** | Paste several links, or tick repositories from your GitHub, Bitbucket or GitLab account (with search), choose a branch for each or main for all, and install them in one go. Installed ones are marked and skipped. Remove links or delete plugins and themes in bulk |
 | **Tags / releases** | Track the newest tag instead of a branch |
 | **Theme or plugin? Detected** | Reads the repository: `style.css` with “Theme Name” = theme, PHP file with “Plugin Name” = plugin. If the root is neither, it looks one folder down and fills in “Folder in repository”. Repos that are neither are refused before anything on the site changes |
+| **Renames** | A repository renamed or moved at the git host is followed and its new link saved. If a new version renames the plugin's main PHP file, the plugin stays active. *Rename folder* on the Edit screen moves an installed plugin with its backups |
 | **Monorepos** | Deploy a sub-folder of a repository |
 | **After deploy** | Clears OPcache, object cache and common page caches (WP Rocket, W3TC, Super Cache, LiteSpeed, SiteGround, Fastest Cache, Autoptimize, Breeze, Cache Enabler) |
 | **Log & email** | Deploy log with commit, trigger, user, duration; email on failure / waiting update / every deploy |
 | **Updates itself** | Git Pilot is a fixed row in its own package list and keeps itself updated from this repository through the normal WordPress updater, no token needed. Can be switched off in Settings |
-| **WP-CLI** | `wp git-pilot add|list|deploy|commits|pin|unpin|check|backups|restore|export|import|self-update` |
+| **WP-CLI** | `wp git-pilot add|list|deploy|commits|pin|unpin|check|backups|restore|rename-folder|export|import|self-update` |
 | **Multisite** | Network-admin screen, one config for the network |
 | **No git binary needed** | Uses each host's archive API, so it runs on shared hosting |
 
@@ -93,7 +94,7 @@ curl -fsS -X POST -H "X-Git-Pilot-Secret: $SECRET" \
 * Webhook secrets are per package and compared in constant time; GitHub/Gitea/Bitbucket payloads are verified by HMAC over the body.
 * Tokens are encrypted with a key derived from your `wp-config.php` salts (define `GIT_PILOT_KEY` for a dedicated key). Changing salts invalidates saved tokens.
 * Only users with `install_plugins` (network: `manage_network_plugins`) see the screens. All actions use nonces.
-* Backups live in `wp-content/git-pilot-backups/` with deny rules for Apache.
+* Backups (previous versions, for rollback) live in `wp-content/git-pilot-backups/`, outside the plugins folder so WordPress does not list or run them, with deny rules for Apache.
 
 ## How it compares
 
@@ -105,6 +106,10 @@ Built after studying Deployer for Git, WP Pusher, Git Updater, Git It Write and 
 * Run `composer install` / build steps via GitHub Actions artifacts
 * Deploy Markdown files as posts/pages
 * Database + uploads sync between staging and production
+
+## Tests
+
+`php tests/test-rename.php /path/to/throw-away-wordpress` runs the rename tests against a real WordPress and a fake GitHub.
 
 ## License
 

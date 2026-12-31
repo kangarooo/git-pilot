@@ -87,6 +87,7 @@ class Git_Pilot_Poller {
 		if ( is_wp_error( $commit ) ) {
 			return $pkg;
 		}
+		Git_Pilot_Store::follow_rename( $pkg, $provider );
 		self::remember( $pkg['id'], $commit );
 		return Git_Pilot_Store::get( $pkg['id'] );
 	}
@@ -138,6 +139,7 @@ class Git_Pilot_Poller {
 			Git_Pilot_Store::patch( $pkg['id'], array( 'last_error' => $commit->get_error_message() ) );
 			return $commit;
 		}
+		$pkg = Git_Pilot_Store::follow_rename( $pkg, $provider );
 		self::remember( $pkg['id'], $commit );
 		if ( $commit['sha'] === $pkg['deployed_sha'] ) {
 			return null;

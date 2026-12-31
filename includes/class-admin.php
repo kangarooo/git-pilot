@@ -17,7 +17,7 @@ class Git_Pilot_Admin {
 
 	public static function init() {
 		add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', array( __CLASS__, 'menu' ) );
-		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'update_all', 'self_update', 'app_start', 'app_remove', 'host_token', 'hook', 'quick_add' );
+		$actions = array( 'save', 'delete', 'deploy', 'pin', 'unpin', 'restore', 'settings', 'import', 'export', 'check', 'new_secret', 'clear_log', 'disconnect', 'dismiss', 'self_check', 'check_all', 'update_all', 'self_update', 'app_start', 'app_remove', 'host_token', 'hook', 'quick_add', 'rename' );
 		foreach ( $actions as $a ) {
 			add_action( 'admin_post_git_pilot_' . $a, array( __CLASS__, 'action_' . $a ) );
 		}
@@ -196,7 +196,25 @@ class Git_Pilot_Admin {
 		return '';
 	}
 
+	/** Folder name to save: an installed package keeps its folder, or the next deploy would install a second copy. */
+	public static function keep_slug( array $existing, $wanted ) {
+		return Git_Pilot_Deployer::installed( $existing ) ? $existing['slug'] : $wanted;
+	}
+
 	/* ---------- actions ---------- */
+
+	public static function action_rename() {
+		self::guard( 'rename' );
+		$id   = sanitize_key( self::req( 'id' ) );
+		$pkg  = Git_Pilot_Store::get( $id );
+		$new  = strtolower( trim( sanitize_text_field( self::req( 'folder' ) ) ) );
+		$res  = Git_Pilot_Deployer::rename_folder( $id, $new );
+		$args = array( 'view' => 'edit', 'id' => $id );
+		if ( is_wp_error( $res ) ) {
+			self::back( 'Folder not renamed. ' . $res->get_error_message(), 'error', $args );
+		}
+		self::back( sprintf( 'Folder renamed from "%s" to "%s". Check that the plugin still works.', $pkg['slug'], $new ), 'success', $args );
+	}
 
 	public static function action_save() {
 		self::guard( 'save' );
@@ -220,6 +238,11 @@ class Git_Pilot_Admin {
 			$token_added  = true;
 		}
 		$type_note = self::resolve_type( $pkg );
+		if ( $existing ) {
+			$wanted      = $pkg['slug'];
+			$pkg['slug'] = self::keep_slug( $existing, $wanted );
+			$type_note  .= $wanted !== $pkg['slug'] ? ' The folder name was not changed; use "Rename folder" below for that.' : '';
+		}
 		foreach ( Git_Pilot_Store::all() as $other ) {
 			if ( $other['id'] !== $pkg['id'] && $other['type'] === $pkg['type'] && $other['slug'] === $pkg['slug'] ) {
 				self::back( 'Another package already deploys to that folder.', 'error', array( 'view' => 'edit', 'id' => $id ) );
@@ -899,6 +922,7 @@ class Git_Pilot_Admin {
 		$isnew = ! $p;
 		$p     = $p ? $p : Git_Pilot_Store::package_defaults();
 		$repo  = '' === $p['repo'] ? '' : Git_Pilot_Provider::for_package( $p )->web_url();
+		$fixed = ! $isnew && Git_Pilot_Deployer::installed( $p );
 		if ( $isnew ) {
 			Git_Pilot_Bulk::panel();
 			echo '<h2>Or add one with your own options</h2>';
@@ -925,8 +949,12 @@ class Git_Pilot_Admin {
 					<p class="description">Detection looks for a <code>style.css</code> with “Theme Name” (theme) or a PHP file with “Plugin Name” (plugin).</p>
 				</td></tr>
 				<tr><th><label for="gp-slug">Folder name</label></th><td>
-					<input id="gp-slug" name="pkg[slug]" type="text" class="regular-text code" value="<?php echo esc_attr( $p['slug'] ); ?>" placeholder="defaults to the repository name">
-					<p class="description">Folder inside wp-content/plugins or wp-content/themes. Use an existing folder's name to take over a plugin/theme you already have.</p>
+					<input id="gp-slug" name="pkg[slug]" type="text" class="regular-text code" value="<?php echo esc_attr( $p['slug'] ); ?>" placeholder="defaults to the repository name"<?php echo $fixed ? ' readonly' : ''; ?>>
+					<?php if ( $fixed ) : ?>
+						<p class="description"><?php echo 'plugin' === $p['type'] ? 'The plugin is installed here. To change the name, use <a href="#gp-rename">Rename folder</a> below.' : 'The theme is installed here. WordPress stores its settings under this name, so it stays the same.'; ?></p>
+					<?php else : ?>
+						<p class="description">Folder inside wp-content/plugins or wp-content/themes. Use an existing folder's name to take over a plugin/theme you already have.</p>
+					<?php endif; ?>
 				</td></tr>
 				<tr><th><label for="gp-subdir">Folder in repository</label></th><td>
 					<input id="gp-subdir" name="pkg[subdir]" type="text" class="regular-text code" value="<?php echo esc_attr( $p['subdir'] ); ?>" placeholder="(repository root)">
@@ -973,6 +1001,7 @@ class Git_Pilot_Admin {
 				</td></tr>
 				<tr><th>Backups</th><td>
 					Keep <input name="pkg[keep_backups]" type="number" min="0" max="20" value="<?php echo esc_attr( $p['keep_backups'] ); ?>" class="small-text"> previous versions on the server for instant rollback.
+					<p class="description">Old versions go to <code>wp-content/git-pilot-backups</code>. WordPress does not run them; the version in use is always in the plugins or themes folder.</p>
 				</td></tr>
 				<tr><th>First install</th><td><label><input type="checkbox" name="pkg[activate]" value="1" <?php checked( $p['activate'] ); ?>> Activate the plugin after it is installed the first time</label></td></tr>
 			</table>
@@ -980,6 +1009,19 @@ class Git_Pilot_Admin {
 		</form>
 		<?php self::browse_script( $p['id'] ); ?>
 		<?php
+		if ( $fixed && 'plugin' === $p['type'] ) {
+			?>
+			<div class="gp-box" id="gp-rename">
+				<h2>Rename folder</h2>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" onsubmit="return confirm('Rename the plugin folder to '+this.folder.value+'?')">
+					<input type="hidden" name="action" value="git_pilot_rename"><input type="hidden" name="id" value="<?php echo esc_attr( $p['id'] ); ?>">
+					<?php wp_nonce_field( 'git_pilot_rename' ); ?>
+					<p><code>plugins/</code><input name="folder" type="text" class="regular-text code" required aria-label="New folder name" value="<?php echo esc_attr( sanitize_title( str_replace( array( '.', '_' ), '-', basename( '' !== $p['subdir'] ? $p['subdir'] : $p['repo'] ) ) ) ); ?>"> <button class="button">Rename folder</button></p>
+					<p class="description">Moves the plugin and its backups and keeps it active. Not needed after renaming a repository: updates work with the old folder name too. A few plugins store their own folder path, so check the site afterwards.</p>
+				</form>
+			</div>
+			<?php
+		}
 		if ( ! $isnew ) {
 			self::webhook_help( $p );
 			printf(

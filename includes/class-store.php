@@ -110,6 +110,28 @@ class Git_Pilot_Store {
 		return self::save( array_merge( $pkg, $fields ) );
 	}
 
+	/** Save the new link of a repository that was renamed at the git host. Returns the package as it is now. */
+	public static function follow_rename( array $pkg, Git_Pilot_Provider $provider ) {
+		$new = $provider->moved_to();
+		if ( '' === $new ) {
+			return $pkg;
+		}
+		$fresh = self::patch( $pkg['id'], array( 'repo' => $new ) );
+		if ( ! $fresh ) {
+			return $pkg;
+		}
+		Git_Pilot_Log::add(
+			array(
+				'package' => $pkg['id'],
+				'label'   => $pkg['slug'] . ' (' . $new . ')',
+				'message' => 'Repository renamed',
+				'trigger' => 'rename',
+				'detail'  => sprintf( 'Repository link changed from %s to %s, as the git host reported. The folder on this site stays "%s".', $pkg['repo'], $new, $pkg['slug'] ),
+			)
+		);
+		return $fresh;
+	}
+
 	public static function delete( $id ) {
 		$all = self::all();
 		unset( $all[ $id ] );

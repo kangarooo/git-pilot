@@ -4,7 +4,7 @@ Tags: git, deploy, github, gitlab, staging
 Requires at least: 5.8
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.13.0
+Stable tag: 1.14.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,6 +20,12 @@ Deploy plugins and themes from GitHub, GitLab, Bitbucket and Gitea. Auto-pull on
 * WP-CLI and multisite support. No git binary needed.
 
 == Changelog ==
+
+= 1.14.0 =
+* Renamed or moved a repository? Git Pilot follows the git host's redirect and saves the new link, with a log entry.
+* When a new version renames the plugin's main PHP file, the plugin stays active, on every site of a network too.
+* "Rename folder" on a plugin's Edit screen (and `wp git-pilot rename-folder`) moves the plugin and its backups and keeps it active.
+* Editing a package can no longer install a second copy under another folder name.
 
 = 1.13.0 =
 * "Update all" button next to "Check all for updates now". It appears when updates are waiting and names what will be updated. Pinned packages are left alone.
